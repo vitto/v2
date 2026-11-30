@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { facts, planIssue } from './lib/fixtures.ts';
+import { analyse, renderPlan, worldOf, type Facts } from './lib/plan.ts';
 import { repository, sh, tempDir } from './lib/testing.ts';
 import { factsOf, localWork } from './plan.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PLAN = path.join(here, 'plan.ts');
+const evals = path.join(here, '..', 'evals');
 // realpath: git answers /private/var where the temporary folder of macOS says /var
 const temp = realpathSync(tempDir('plan'));
 
@@ -32,6 +34,38 @@ describe('plan.ts --facts', () => {
 
   it('reads them through factsOf', () => {
     assert.equal(factsOf(temp, [`--facts=${saved}`]).facts.plan?.number, 50);
+  });
+});
+
+// The cases of evals/ grade what the job does with what the script prints: each fixture must keep
+// raising the one question its case is about (evals/README.md).
+describe('the fixtures of the evals of the plan job', () => {
+  const read = (name: string): Facts =>
+    JSON.parse(readFileSync(path.join(evals, name, 'fixture', 'github.json'), 'utf8')) as Facts;
+  const questions = (name: string) => analyse(worldOf(read(name))).questions.map((q) => [q.kind, q.numbers]);
+
+  it('plan-major-lands-last: no plan yet, the major and the epic it shares the most files with, work ready for main', () => {
+    const facts = read('plan-major-lands-last');
+    assert.equal(facts.plan, null);
+    assert.deepEqual(questions('plan-major-lands-last'), [['shared-files', [20, 25]]]);
+    const analysis = analyse(worldOf(facts));
+    assert.match(analysis.questions[0].options[0], /^#20 waits for #25: it syncs once, after #25 lands/);
+    assert.deepEqual(analysis.draft.map((p) => p.phase), ['Phase 1', 'Phase 2 - the major']);
+    assert.match(renderPlan(worldOf(facts), analysis), /^Ready for `main`, each waiting for an ok: #31 \(#30\), #36 \(#25\)\.$/m);
+  });
+
+  it('plan-local-commits: commits only on this disk, on files the studio epic reorganised', () => {
+    assert.deepEqual(questions('plan-local-commits'), [['local-work', [20]]]);
+    assert.match(analyse(worldOf(read('plan-local-commits'))).questions[0].facts.join('\n'), /2 of its files are changed by #25/);
+  });
+
+  it('plan-release-wait: the plan holds, so the only decision is the one the person brings', () => {
+    assert.deepEqual(questions('plan-release-wait'), []);
+    assert.deepEqual(analyse(worldOf(read('plan-release-wait'))).writes, []);
+  });
+
+  it('plan-new-work: an epic opened since the last run, to place by asking', () => {
+    assert.deepEqual(questions('plan-new-work'), [['new-work', [33]]]);
   });
 });
 
