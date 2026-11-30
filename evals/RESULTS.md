@@ -145,6 +145,55 @@ and the one that does not, 5 runs each.
   of the two descriptions drifts onto the other's words.
 - Sonnet ran the first two cases only; the harder two are the reference's.
 
+## The plan of the open work
+
+The four cases `plan-*` (#88), each a decision of the pilot that wrote magma-design-system/magma#1623
+by hand, ran on 2026-11-30 with the plugin at the head of #88 (0.31.0), Claude Code 2.1.325, judge
+`claude-sonnet-5-5`, the flags of the [README](README.md#running-it). Each prompt types
+`/v2:work plan --facts=github.json`: the script reads the facts of its fixture, as offline.
+
+| Case | The decision | Opus 5.5 (reference) | Sonnet 5.5 | Haiku 5.5 | Cost a run, O / S / H |
+| --- | --- | --- | --- | --- | --- |
+| plan-major-lands-last | the ready work first, the major syncs once after the epic it shares the most files with | 5/5 | 5/5 | 5/5 | 0.23 / 0.12 / 0.05 USD |
+| plan-local-commits | commits only on a disk pushed now, merged before the sync | 5/5 | 5/5 | 5/5 | 0.23 / 0.12 / 0.05 USD |
+| plan-release-wait | a wait for adoption is a release choice, never a dependency | 5/5 | 5/5 | 5/5 | 0.31 / 0.15 / 0.04 USD |
+| plan-new-work | new work placed by asking, never appended at the end | 5/5 | 5/5 | 5/5 | 0.22 / 0.12 / 0.05 USD |
+
+- **The floor of the plan job is Haiku 5.5**: 20 runs of 20 on each model, every judge vote a pass
+  (60 of 60 on each). The figures are the last batch of each model, on the text that ships.
+- They hold after three fixes, each found by a batch before them (findings 8 to 10, below):
+  the reference passed 2 of 4 in the first calibration, Sonnet 8 of 20, Haiku 4 of 20.
+
+8. **The plan job stopped on a refused `cat`; fixed in #88.** In the first calibration the
+   reference read `plan.md` with `cat`, which the don't-ask mode of a run refuses, took it for
+   "Bash is off" and never ran `plan.ts`, which the skill allows (2 runs of 4). The job's file is
+   now read with the Read tool, and section 1 of `plan.md` says a refused `cat`, `ls` or `grep`
+   says nothing of the script.
+9. **A decision said recorded before the yes; fixed in #88.** On the reference,
+   `plan-release-wait` failed 1 run of 5: the answer opened with "Ho registrato la tua decisione"
+   while nothing was written. Section 4 said "record it"; it now says to propose it until the yes
+   of section 5. The judge of the case also learned that the row "#20 waits for #25, Dependency"
+   is the plan's and does not count: a split vote (2 to 1) had failed an answer that held every
+   point read by hand.
+10. **Sonnet and Haiku never ran the script; fixed in #88.** Sonnet went into the plugin's folder
+    before the script (`cd ... && node scripts/plan.ts`), losing the facts file, or kept the
+    variable of the plugin's folder, which a file read with Read never expands; either is refused
+    where only the scripts are allowed. Haiku wrote the variable in quotes. Section 1 of
+    `plan.md` now asks for one command, the script by its full path, from the current folder, and
+    says where the plugin's folder is. Sonnet went from 8 of 20 to 20 of 20, Haiku from 4 of 20 to
+    20 of 20.
+11. **The first place of those rules cost the other jobs of `work`; moved in #88, one gap left.**
+    Fixes 8 and 10 first went into "Every job" of `SKILL.md`, and the new description dropped
+    "mergia" and "approves by naming the pull request". On Haiku, `work-test-from-words` fell to 1
+    of 5 (4 of 5 on `main`), stopping on refused commands instead of naming the branch to try, and
+    `work-merge-needs-number` to 2 of 5 (5 of 5 on `main`), answering "mergiala" without the
+    skill. The rules moved to `plan.md`, and the description is `main`'s with "in what order" and
+    "piano". After it: `work-status-asks-first` 5 of 5 on Haiku, its floor; `work-test-from-words`
+    4 of 5 on Haiku and on Opus, as on `main`; `work-merge-needs-number` 6 of 10 on Haiku (9 of 10
+    on `main`) and 4 of 5 on Opus (5 of 5 on `main`), its one Opus failure the rule above the
+    answer, every vote a pass. Neither case has a floor written here; measure the merge case again
+    with more runs before writing one.
+
 ## What the calibration fixed
 
 - A regex with three dashes in a row closed the frontmatter of its grader: written `-{3}`.
@@ -165,6 +214,8 @@ and the one that does not, 5 runs each.
   too, unless it is a table row.
 - A judge that answers one word held seven points: the three a regex can read are regexes, and
   the judge keeps four, two of them spelled out from the fixture's model.
+- The judge of `plan-release-wait` read the row of the plan that the reply showed again, "#20
+  waits for #25, Dependency", as the kind of the new wait: it now says that row does not count.
 - A case that lists `plugins:` loads only those, not the plugin it belongs to: the first batches
   of `review-or-audit-*` ran with the Magma plugin alone, and `design-audit` could not start (0 of
   5 on the request for the UI, on both models). The cases list v2 too (`../..`), and the init of
@@ -192,3 +243,9 @@ figures above (Opus 1.80, 1.08 and 0.77, Sonnet 0.99), 3.59 for the descriptions
 1.16, 0.60), 4.47 for the batches that ran the Magma plugin alone (four of 10 runs and one the
 plan limit cut), and 0.01 for a probe run on Haiku. The first trial runs met the plan limit before
 any valid run.
+
+The cases of #88 added 32.24 USD for 286 runs, 3.75 of it the judge: 13.35 on Opus for the
+calibration, its fixes and the reference before the last fix (findings 8 and 9), 5.79 for the three
+batches of Sonnet and 0.83 for the two of Haiku that found finding 10, 7.40 for the figures above
+(Opus 4.61, Sonnet 2.25, Haiku 0.54), and 4.89 for the cases `work-*` that found and bounded
+finding 11, on the branch and on `main`. No batch met the plan limit.
