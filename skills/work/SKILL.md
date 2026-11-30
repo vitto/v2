@@ -14,8 +14,8 @@ given by naming the pull request. Each script says in its header where each answ
 ## The job
 
 One job per request. Take it from the first word of the arguments, else from the person's words,
-then read its file, beside this one, and follow it; the rest of the arguments is the target, as
-that file reads it.
+then read its file, beside this one, with the Read tool (not a shell command), and follow it; the
+rest of the arguments is the target, as that file reads it.
 
 | Job | When | File |
 |-----|------|------|
@@ -49,4 +49,8 @@ order, without dropping rows: tables, never a retelling in prose, and one line a
 the person has to decide.
 
 If a script fails (`gh` not signed in, not a GitHub repository, not an issue), show its error and
-what would fix it.
+what would fix it. A command the session refuses is refused alone: this skill allows its scripts
+(`allowed-tools`), so a refused `cat`, `ls` or `grep` is no reason to skip them; run the script
+the job names, and only when that call itself is refused, say so and what would allow it (#88:
+in a calibration run, a refused `cat` of the job's file was read as "Bash is off", and the script
+never ran).
