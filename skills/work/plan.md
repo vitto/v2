@@ -29,6 +29,18 @@ In the repository the person is working on:
 node ${CLAUDE_PLUGIN_ROOT}/scripts/plan.ts <the arguments after plan that start with -->
 ```
 
+Run it as one command, from the current folder: the script by its full path, no `cd` before it,
+nothing chained to it with `&&`, `;` or a pipe. This file is read without expanding the variable
+above: write the plugin's folder itself, two levels above the folder of this skill
+(`<the plugin's folder>/skills/work`), as in
+`node /path/of/the/plugin/scripts/plan.ts --facts=github.json`. The current folder is the person's
+repository, and a file the script takes (`--facts=`) is theirs, relative to it. Where only the
+scripts are allowed, a command that holds a variable, starts with `cd` or chains another is
+refused; and a refused `cat`, `ls` or `grep` says nothing of the script: run it all the same, and
+only when it is refused say so and what would allow it (#88: on Sonnet, runs that went into the
+plugin's folder first, or kept the variable, never ran the script; on Opus, one that took a
+refused `cat` for "Bash is off").
+
 Show what it prints as it is, in its order: the head, what changed on GitHub since the last run,
 the relations, the work outside the plan, the shared files, the work only on this disk, the
 questions, the next action. Tables, never a retelling in prose.
