@@ -124,6 +124,19 @@ open pull requests, the local worktrees and the next action, a rule between each
 grouped as epics are, and what belongs to no epic is grouped too, "like an epic of various
 things".
 
+**With a plan of the open work** (`plan.issue` of `.claude/v2.json`, GOVERNANCE.md rule 6, the
+plan job in [plan.md](plan.md)), the overview follows it, as vitto/v2#88 asks: a line under the
+default branch names the plan; the epics, the issues outside an epic and the ready pull requests
+come in the order of its sequence (the first step naming the work, one of its parts or of their
+pull requests), what the plan does not name after them; the next action opens with the next step
+of the sequence, the first not done. Keep that order: the groups of the issues outside an epic
+start with the issues the plan names, in its order, as one group named after the plan; the other
+groups follow as below. Without a plan, nothing of this changes.
+
+**"waits for #n"**, beside an epic (a line under its branch) or in the state of an issue: the
+open issues it is blocked by on GitHub, the native "blocked by" the plan writes. Keep it as
+printed.
+
 - **Each epic**: the same four things as in its report (section 2), the name, what it is for
   (`gh issue view <epic> --json body`, one call per epic), the details and the domain of each
   row. The block lists only what is not merged yet; the merged parts are in its count, which
@@ -147,9 +160,9 @@ things".
 - **The open pull requests**: the details and the domain of each, as for a part.
 
 Everything else stays as printed: the legends, the counts, the numbers, the icons, the branches,
-the tables of the pull requests and of the worktrees, the rules, the next action. Headers,
-legends, the names and the sentences in the language of the conversation, the words of the chips
-as they are.
+the order, what each waits for, the tables of the pull requests and of the worktrees, the rules,
+the next action. Headers, legends, the names and the sentences in the language of the
+conversation, the words of the chips as they are.
 
 ## 4. A subject instead of a number
 
@@ -219,7 +232,11 @@ Worktree) in the language of the conversation, the words of the chips as they ar
   branch named after an epic but not linked to it being the epic's own work; a worktree to its
   branch, or, detached, to the issue its folder name ends with (`app-wt-1427`).
 - "ready" means the person can decide, never that you may merge: a merge waits for the person's ok
-  naming the pull request (the merge job, [merge.md](merge.md), rule 1).
+  naming the pull request (the merge job, [merge.md](merge.md), rule 1). The next step of the plan
+  is what the plan puts first, not an approval either.
+- With a plan, when an open epic or an open pull request comes after the work the plan names (the
+  plan does not name it), offer `/v2:work plan` in one line at the end: it places new work by
+  asking.
 - A worktree holding work GitHub has not seen (uncommitted files, commits no remote branch holds)
   is work that can be lost or forgotten: say so.
 - When a preview of the epic exists (a `<epic>-preview` worktree), `/v2:work test <epic>` rebuilds it

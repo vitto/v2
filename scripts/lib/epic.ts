@@ -102,6 +102,8 @@ export interface Epic {
   branch: string | null;
   /** The branches linked to the epic issue. */
   linkedBranches: string[];
+  /** The issues the epic itself is blocked by (native issue dependencies). */
+  blockedBy: { number: number; state: 'OPEN' | 'CLOSED' }[];
   parts: Part[];
   /** The pull requests into the branch of the epic. */
   intoBranch: PullRequest[];
@@ -527,7 +529,18 @@ const head = (epic: Epic): string[] => {
       `Branch: \`${epic.branch}\`, ${epic.distance.behind} commits behind \`${epic.defaultBranch}\`.`,
     );
   else lines.push(`Branch: \`${epic.branch}\`.`);
+  const waits = waitsFor(epic.blockedBy);
+  if (waits) lines.push('', `${waits[0].toUpperCase()}${waits.slice(1)}.`);
   return lines;
+};
+
+/**
+ * `waits for #1397, #1487`: the open issues something is blocked by, the native "blocked by" the
+ * plan of the open work writes (GOVERNANCE.md rule 6); empty when it waits for nothing.
+ */
+export const waitsFor = (blockedBy: { number: number; state: 'OPEN' | 'CLOSED' }[]): string => {
+  const open = blockedBy.filter((b) => b.state === 'OPEN').map((b) => `#${b.number}`);
+  return open.length ? `waits for ${open.join(', ')}` : '';
 };
 
 /**

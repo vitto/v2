@@ -146,6 +146,24 @@
       "type": "array",
       "items": { "type": "string" },
       "default": ["^chore\\(release\\)"]
+    },
+    "plan": {
+      "description": "The plan of the open work (GOVERNANCE.md rule 6): the order of the epics and issues, kept by /v2:work plan in the body of a pinned issue.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": { "^\\$": {} },
+      "properties": {
+        "issue": {
+          "description": "The pinned issue whose body holds the plan. Missing: /v2:work plan offers to create it, and /v2:work status shows the overview in its own order.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "majorLabel": {
+          "description": "The label that puts a piece of work in the major lane: an epic with it is the major, its parts and the pull requests into its branch are of the major lane. Magma's is breaking change. Missing: the rules cannot tell a major from an epic, and the lane written in the plan stands.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
     }
   },
   "$defs": {
