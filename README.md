@@ -1,6 +1,6 @@
 # v2
 
-Vittorio Vittori's design principles for AI agents: a skill and an MCP server that tell an agent which ones apply to what it builds, across UX, design systems and AI, then check the result. Around them, the workflow the work goes through: what it is made of, where it stands, how to see and test it, and the merges a person approves; and, once it ships, how to tell people about it.
+Vittorio Vittori's design principles for AI agents: a skill and an MCP server that tell an agent which ones apply to what it builds, across UX, design systems and AI, then check the result. Around them, the workflow the work goes through: what it is made of, where it stands and in what order it lands, how to see and test it, and the merges a person approves; and, once it ships, how to tell people about it.
 
 v2 is V twice, for Vittorio Vittori. It is also my second version: the one that works inside an agent, with the principles I apply when I design.
 
