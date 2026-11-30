@@ -48,6 +48,17 @@ Before each step, say in one line what it does. Show what the scripts print as i
 order, without dropping rows: tables, never a retelling in prose, and one line at most on what
 the person has to decide.
 
+Run each script as its job writes it, from the current folder, as one command: the script by its
+full path, no `cd` before it, nothing chained to it with `&&`, `;` or a pipe. The job files are
+not expanded when read: where they write the plugin's folder as a variable (a dollar sign and
+CLAUDE_PLUGIN_ROOT in braces), write the folder itself, two levels above this file (the base
+directory of this skill is `<the plugin's folder>/skills/work`), as in
+`node /path/of/the/plugin/scripts/plan.ts --facts=github.json`. The current folder is the
+person's repository, and the files a script takes are theirs, relative to it. A command that
+holds a variable, starts with `cd` or chains another command is refused where only the scripts
+are allowed (#88: Sonnet went into the plugin's folder first, or kept the variable, and the
+script never ran).
+
 If a script fails (`gh` not signed in, not a GitHub repository, not an issue), show its error and
 what would fix it. A command the session refuses is refused alone: this skill allows its scripts
 (`allowed-tools`), so a refused `cat`, `ls` or `grep` is no reason to skip them; run the script
