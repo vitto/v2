@@ -101,8 +101,11 @@ cannot land yet holds the rest without bringing the major closer (pilot decision
 ## 4. The person's own decisions
 
 Words of the person that decide something - in the arguments, in a message, in an answer - are
-that decision: record it, do not ask it again. "Magma 3 waits for #1487 and #1579: who just
-adopted Magma 2 should see what it gains first" is a decision.
+that decision: do not ask it again, propose how it goes into the plan. "Magma 3 waits for #1487
+and #1579: who just adopted Magma 2 should see what it gains first" is a decision. Until the yes
+of section 5 it is a proposal: say what you would write ("I would add", "this is what changes"),
+never that it is recorded, added or written (#88: an answer that opened with "I recorded your
+decision", with nothing written, read as a write done before the yes).
 
 - **The kind comes from the reason they give**: a need of the code (an interface, a file, a name)
   is a dependency; the order people should see the work in (adoption, a release, a message to the
