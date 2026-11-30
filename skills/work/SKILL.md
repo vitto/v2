@@ -1,11 +1,11 @@
 ---
 name: work
-description: 'Where the work stands, how to test it, and the merges the person approves by naming the pull request, in one entry. Use when asked where things stand, to try or merge the work; in Italian "stato", "a che punto siamo", "testa", "fammelo provare", "ok #N", "mergia", "mergiala".'
-argument-hint: "[status | test | merge] [epic, issue, pull request, branch, worktree or subject]"
-allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/status.ts), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/status.ts *), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/preview.ts *), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/pages.ts), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/pages.ts *), Bash(gh issue view *), Bash(gh pr view *), Bash(git log *), Bash(git diff *), Bash(git -C *)
+description: 'Where the work stands and in what order, how to test it, and the merges the person approves by naming the pull request. Use when asked where things stand, to try or merge the work; in Italian "stato", "a che punto siamo", "piano", "testa", "fammelo provare", "ok #N", "mergia", "mergiala".'
+argument-hint: "[status | plan | test | merge] [epic, issue, pull request, branch, worktree or subject]"
+allowed-tools: Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/status.ts), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/status.ts *), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/plan.ts), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/plan.ts *), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/preview.ts *), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/pages.ts), Bash(node ${CLAUDE_PLUGIN_ROOT}/scripts/pages.ts *), Bash(gh issue view *), Bash(gh pr view *), Bash(git log *), Bash(git diff *), Bash(git -C *)
 ---
 
-# The work: where it stands, how to test it, the merges the person approves
+# The work: where it stands, its order, how to test it, the merges the person approves
 
 What the person gave: $ARGUMENTS, with the words of their message. The rules are
 `${CLAUDE_PLUGIN_ROOT}/GOVERNANCE.md`, rule 1 above all: every merge is the person's decision,
@@ -14,13 +14,14 @@ given by naming the pull request. Each script says in its header where each answ
 ## The job
 
 One job per request. Take it from the first word of the arguments, else from the person's words,
-then read its file, beside this one, and follow it; the rest of the arguments is the target, as
-that file reads it.
+then read its file, beside this one, with the Read tool (not a shell command), and follow it; the
+rest of the arguments is the target, as that file reads it.
 
 | Job | When | File |
 |-----|------|------|
 | **merge** | the first word is `merge`; or the person approves a merge or asks for one: "ok #1302", "mergia #1302", "mergiala", "merge it" | [merge.md](merge.md) |
 | **test** | the first word is `test`; or the person asks to see, try or test the work: "testa", "fammi vedere la 12", "fammelo provare" | [test.md](test.md) |
+| **plan** | the first word is `plan`; or the person asks for the order of the open work, or decides it: "piano", "ordine delle lavorazioni", "cosa viene prima", "in che ordine", "#1292 aspetta #1487" | [plan.md](plan.md) |
 | **status** | the first word is `status`; anything else: a number, a branch, a subject, nothing; "stato", "a che punto siamo", "come siamo messi" | [status.md](status.md) |
 
 - **Merge only on words that ask for one.** "ok" or "mergia" without a number is the merge job
@@ -28,6 +29,9 @@ that file reads it.
   conversation. A pull request named ready elsewhere (a table, a report, an earlier message) is
   never a reason to merge.
 - **Between status and test, status**: it only reads, and its answer offers the test.
+- **Between status and plan, status**, unless the words ask for the order or decide it: status
+  only reads, and with a plan it already shows the work in the order of the plan. The plan job
+  writes the body of the plan issue and the "blocked by" on GitHub, only on the person's yes.
 - **One job leads to another only through the person.** When a job ends on another (the next
   action of the status says a pull request is ready to decide; a merge ends with the new state),
   name it in one line; the person's answer starts it, from this table. The status of one piece

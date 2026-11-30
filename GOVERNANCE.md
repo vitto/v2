@@ -37,10 +37,12 @@ The numbers are stable: the scripts and the skills of the plugin cite them.
   its own. A part never goes straight into the default branch; a part needed sooner leaves the
   epic, on the person's decision.
 - The branch of the epic syncs with the default branch before each part merges into it and
-  before its own pull request; after each merge into it, the open parts sync with it.
+  before its own pull request; after each merge into it, the open parts sync with it. The plan of
+  the open work may take the parts of one area before a single sync (rule 6).
 - Order: the parts land in the order `/v2:work <epic>` shows (declared "blocked by"
-  dependencies first, then first opened first). Pull requests stacked on each other's branches
-  are not used: a chain hides which parts are together.
+  dependencies first, then first opened first); the epics and the issues, in the order of the
+  plan (rule 6). Pull requests stacked on each other's branches are not used: a chain hides which
+  parts are together.
 
 ## 3. Every branch starts from an issue and is linked to it
 
@@ -65,3 +67,36 @@ every run, so it needs no undoing; it is never pushed and never committed to; it
 over uncommitted changes or commits of its own, because work belongs on the branch of a part. A
 part still reaches the branch of the epic only through its pull request (rule 2), merged on the
 person's approval (rule 1).
+
+## 6. One plan orders the open work
+
+- **The plan is the one place of the order** across epics and issues: what lands first, what
+  waits for what, when the major lands. It is the body of a pinned issue of the repository
+  (`plan.issue` of the project's `.claude/v2.json`), kept by `/v2:work plan`
+  (`skills/work/plan.md`) on the person's decisions. Not a file: a file changes only through a
+  pull request, and the order changes more often than that.
+- **The order flows from the plan to GitHub**, as the native "blocked by" of each issue, so
+  whoever opens an issue sees what it waits for without the project or an agent. **The state
+  flows from GitHub to the plan** (merged, opened, closed) on every run of the job.
+- **Three lanes**, chosen when a piece of work is placed in the plan: **direct**, one issue that
+  can be released on its own, into the default branch; **epic**, parts that cannot be released
+  halfway, into the branch of the epic and then the default branch (rule 2); **major**, breaking
+  changes, into the branch of the major, which lands in the default branch when the maintainer
+  opens its release. The label that marks the major lane is the project's (`plan.majorLabel`).
+- **The default branch stays releasable**: what lands there can be published as it is. Nothing of
+  the major lands there before its release, and an epic lands whole.
+- **An epic never branches off another one**: a part that needs another epic waits for it to land
+  in the default branch.
+- **A wait is of one of two kinds**, both written on GitHub as "blocked by": a **dependency**, the
+  work needs the other one (its code, a file, a name it frees); a **release** choice, the order in
+  which people should see the work (in Magma, the major waits for two epics so the people who just
+  adopted the version before it see what that version gains first). The plan writes the kind and
+  why of each.
+- **Decisions are taken one at a time**, where the rules and the relations leave a tension: open
+  work that shares many files, a dependency written only in a body, new work with no place in the
+  plan, a relation whose reason fell, commits only on a disk. New work gets its place by a
+  decision, never appended at the end.
+- **One sync for one area**, an exception to rule 2's sync before each part: an epic far behind
+  the default branch may take the parts that touch one area before a single sync, instead of a
+  sync before each of them, when that sync brings a reorganisation of that area: it moves them all
+  in one pass. The plan records it as a decision.

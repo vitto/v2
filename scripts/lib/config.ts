@@ -1,7 +1,8 @@
 /*
   The configuration of a project: `.claude/v2.json` at the root of its repository, optional.
   Without it every script still works from git and GitHub alone; the file only adds what they
-  cannot know (the commands that build and serve the project, where its pages are).
+  cannot know (the commands that build and serve the project, where its pages are, the issue of
+  its plan and the label of its major lane).
   The format: schema/v2.schema.json, and the README of the plugin.
 
   Where each answer comes from:
@@ -93,6 +94,12 @@ export interface Config {
   pages: PageRule[];
   /** Commit subjects with nothing to test, as regular expressions. */
   ignoreCommits: string[];
+  plan: {
+    /** The pinned issue whose body holds the plan of the open work (GOVERNANCE.md rule 6). */
+    issue?: number;
+    /** The label that puts a piece of work in the major lane: Magma's is `breaking change`. */
+    majorLabel?: string;
+  };
 }
 
 export const DEFAULTS: Config = {
@@ -100,6 +107,7 @@ export const DEFAULTS: Config = {
   preview: { dir: '{main}-wt-{epic}-preview', installed: 'node_modules', build: [], serve: [] },
   pages: [],
   ignoreCommits: ['^chore\\(release\\)'],
+  plan: {},
 };
 
 export const CONFIG_PATH = '.claude/v2.json';
@@ -134,7 +142,7 @@ export const validate = (raw: Json): { config: Config; errors: string[] } => {
     return list.map((item, i) => text(`${where}[${i}]`, item)).filter((t): t is string => !!t);
   };
 
-  keys('', raw, ['merge', 'preview', 'pages', 'ignoreCommits']);
+  keys('', raw, ['merge', 'preview', 'pages', 'ignoreCommits', 'plan']);
 
   if (raw.merge !== undefined) {
     if (!isObject(raw.merge)) errors.push('merge: an object is expected');
@@ -304,6 +312,19 @@ export const validate = (raw: Json): { config: Config; errors: string[] } => {
       } catch {
         errors.push(`ignoreCommits: ${pattern} is not a regular expression`);
       }
+  }
+
+  if (raw.plan !== undefined) {
+    if (!isObject(raw.plan)) errors.push('plan: an object is expected');
+    else {
+      keys('plan.', raw.plan, ['issue', 'majorLabel']);
+      const issue = raw.plan.issue;
+      if (issue !== undefined) {
+        if (typeof issue === 'number' && Number.isInteger(issue) && issue > 0) config.plan.issue = issue;
+        else errors.push(`plan.issue: ${JSON.stringify(issue)} is not an issue number`);
+      }
+      if (raw.plan.majorLabel !== undefined) config.plan.majorLabel = text('plan.majorLabel', raw.plan.majorLabel);
+    }
   }
 
   return { config, errors };

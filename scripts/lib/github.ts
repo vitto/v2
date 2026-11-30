@@ -7,7 +7,7 @@
   - the repository, its default branch (`defaultBranchRef`), whether it takes merge commits
     (`mergeCommitAllowed`) and whether a branch has a merge queue (`mergeQueue(branch:)`): the
     GraphQL API;
-  - an epic: its sub-issues, their linked branches, their "blocked by" dependencies, the pull
+  - an epic: its own "blocked by", its sub-issues, their linked branches, their "blocked by" dependencies, the pull
     requests in their timelines (cross references, the first 100 of each part), the pull requests
     into the branch of the epic (first 100) and from it into the default branch (first 10):
     the GraphQL API; the distance of the branch of the epic from the default branch: the REST
@@ -17,16 +17,20 @@
     one epic, ten per query (`readEpics`), the distance through `Ref.compare` of the GraphQL API,
     the files of the pull requests not read;
   - the open issues: the GraphQL API, newest first (first 100), with their parent, the count of
-    their sub-issues, their labels and their linked branches;
+    their sub-issues, their labels, their linked branches and their "blocked by";
   - the open pull requests of the repository: the GraphQL API, oldest first (first 100);
   - one number (`readItem`): `issueOrPullRequest` of the GraphQL API, an issue with its parent,
     its linked branches and the pull requests of its timeline (first 100); one branch
     (`readBranch`): its ref and the open and merged pull requests from it (first 20);
+  - the facts of the plan job (`readPlanFacts`, which says each source), the states of a list of
+    numbers (`readStates`) and the body of one issue (`readIssueBody`): the GraphQL API and the
+    REST compare API;
   - the runs of a workflow that are not finished: `gh run list` (the last 20 runs);
   - checks: the status rollup of the last commit of a pull request (none reported is not green).
 */
 import type { BlockingWorkflow } from './config.ts';
-import type { Checks, Epic, Part, PullRequest } from './epic.ts';
+import { closes, type Checks, type Epic, type Part, type PullRequest } from './epic.ts';
+import type { Facts as PlanFacts, Issue as PlanFactsIssue, PlanIssue, Pull as PlanFactsPull } from './plan.ts';
 import { gh, graphql, graphqlPartial, type Repo } from './run.ts';
 
 export const PR_FIELDS = `fragment pr on PullRequest {
@@ -108,6 +112,7 @@ export const readFiles = (repo: Repo, prs: PullRequest[]): void => {
 export const EPIC_FIELDS = `fragment epic on Issue {
   number title url state
   linkedBranches(first: 10) { nodes { ref { name } } }
+  blockedBy(first: 20) { nodes { number state } }
   subIssues(first: 50) {
     nodes {
       number title url state
@@ -129,6 +134,7 @@ type RawIssue = {
 };
 
 type RawEpic = RawIssue & {
+  blockedBy: { nodes: { number: number; state: 'OPEN' | 'CLOSED' }[] };
   subIssues: {
     nodes: (RawIssue & {
       blockedBy: { nodes: { number: number; state: 'OPEN' | 'CLOSED' }[] };
@@ -233,6 +239,7 @@ export const readEpic = (
       defaultBranch,
       branch,
       linkedBranches,
+      blockedBy: issue.blockedBy.nodes,
       parts,
       intoBranch,
       landings,
@@ -313,6 +320,7 @@ export const readEpics = (
         defaultBranch,
         branch,
         linkedBranches: names(issue.linkedBranches),
+        blockedBy: issue.blockedBy.nodes,
         parts: partsOf(issue),
         intoBranch: branch ? prs(`i${number}`) : [],
         landings: branch ? prs(`l${number}`) : [],
@@ -332,6 +340,7 @@ export interface RawOpenIssue extends RawIssue {
   parent: { number: number } | null;
   subIssuesSummary: { total: number };
   labels: { nodes: { name: string }[] };
+  blockedBy?: { nodes: { number: number; state: 'OPEN' | 'CLOSED' }[] };
 }
 
 /**
@@ -347,7 +356,7 @@ export const outsideEpics = (issues: RawOpenIssue[], epics: Set<number>): OpenIs
       url: issue.url,
       state: issue.state,
       branches: names(issue.linkedBranches),
-      blockedBy: [],
+      blockedBy: issue.blockedBy?.nodes ?? [],
       mentions: [],
       labels: issue.labels.nodes.map((label) => label.name),
     }));
@@ -396,6 +405,7 @@ export const readOverview = (repo: Repo): Overview => {
               subIssuesSummary { total }
               labels(first: 10) { nodes { name } }
               linkedBranches(first: 10) { nodes { ref { name } } }
+              blockedBy(first: 20) { nodes { number state } }
             }
           }
         }
@@ -669,3 +679,319 @@ export const unfinishedRuns = (repo: Repo, blocking: BlockingWorkflow[]): Run[] 
       .filter((one) => one.status !== 'completed')
       .map((one) => ({ workflow: workflow.workflow, event: one.event, status: one.status, url: one.url }));
   });
+
+/** The fields of an issue the plan job reads (scripts/lib/plan.ts): its parts, its "blocked by" and when each was added or removed. */
+export const PLAN_ISSUE_FIELDS = `fragment planIssue on Issue {
+  number title url state stateReason createdAt closedAt lastEditedAt body
+  labels(first: 20) { nodes { name } }
+  parent { number }
+  subIssues(first: 50) { nodes { number state } }
+  blockedBy(first: 20) { nodes { number state } }
+  linkedBranches(first: 10) { nodes { ref { name } } }
+  timelineItems(last: 30, itemTypes: [BLOCKED_BY_ADDED_EVENT, BLOCKED_BY_REMOVED_EVENT]) {
+    nodes {
+      __typename
+      ... on BlockedByAddedEvent { createdAt blockingIssue { number } }
+      ... on BlockedByRemovedEvent { createdAt blockingIssue { number } }
+    }
+  }
+}`;
+
+/** The fields of a pull request the plan job reads; needs PR_FIELDS. */
+export const PLAN_PR_FIELDS = `fragment planPr on PullRequest { ...pr closedAt isCrossRepository }`;
+
+type RawPlanIssue = {
+  number: number;
+  title: string;
+  url: string;
+  state: 'OPEN' | 'CLOSED';
+  stateReason: string | null;
+  createdAt: string;
+  closedAt: string | null;
+  lastEditedAt: string | null;
+  body: string | null;
+  labels: { nodes: { name: string }[] };
+  parent: { number: number } | null;
+  subIssues: { nodes: { number: number; state: 'OPEN' | 'CLOSED' }[] };
+  blockedBy: { nodes: { number: number; state: 'OPEN' | 'CLOSED' }[] };
+  linkedBranches: Branches;
+  timelineItems: { nodes: { __typename: string; createdAt?: string; blockingIssue?: { number: number } | null }[] };
+};
+
+type RawPlanPull = RawPullRequest & { closedAt: string | null; isCrossRepository: boolean };
+
+export const toPlanIssue = (raw: RawPlanIssue): PlanFactsIssue => ({
+  number: raw.number,
+  title: raw.title,
+  url: raw.url,
+  state: raw.state,
+  stateReason: raw.stateReason,
+  createdAt: raw.createdAt,
+  closedAt: raw.closedAt,
+  editedAt: raw.lastEditedAt,
+  labels: raw.labels.nodes.map((label) => label.name),
+  parent: raw.parent?.number ?? null,
+  parts: raw.subIssues.nodes,
+  blockedBy: raw.blockedBy.nodes,
+  dependencyEvents: raw.timelineItems.nodes
+    .filter((node) => node.blockingIssue && node.createdAt)
+    .map((node) => ({
+      kind: node.__typename === 'BlockedByRemovedEvent' ? ('removed' as const) : ('added' as const),
+      number: node.blockingIssue?.number as number,
+      at: node.createdAt as string,
+    })),
+  branches: names(raw.linkedBranches),
+  body: raw.body ?? '',
+  behind: null,
+  files: [],
+  partsMerged: [],
+});
+
+const toPlanPull = (raw: RawPlanPull): PlanFactsPull => ({
+  ...toPullRequest(raw),
+  closedAt: raw.closedAt,
+  fork: raw.isCrossRepository,
+});
+
+/**
+ * The facts of the plan job, from GitHub (scripts/lib/plan.ts says what each one is for):
+ *
+ * - the default branch, the latest release (`latestRelease`) and the plan issue, its body and
+ *   whether it is pinned: the GraphQL API;
+ * - every open issue, 50 a page, with its parts, its "blocked by" and the events that added or
+ *   removed one (`BLOCKED_BY_ADDED_EVENT`, `BLOCKED_BY_REMOVED_EVENT`, the last 30): the GraphQL
+ *   API;
+ * - the open pull requests (first 100) and their files (`readFiles`);
+ * - since the last run: the issues closed (`filterBy: { since }`, first 100) and the pull
+ *   requests merged or closed (the 100 updated last), kept when it happened after it;
+ * - every number the plan names that is not among those, 50 a query (`issueOrPullRequest`);
+ * - for each open epic with one linked branch: how far it is behind the default branch and the
+ *   files it changes, both paths of a rename (the REST compare API, its first 300 files), and
+ *   its parts with a pull request merged into it (the first 100 merged, by the criterion of
+ *   `belongsTo` in scripts/lib/epic.ts);
+ * - the commits of the default branch since the latest release (the REST compare API);
+ * - a release running: the runs of `merge.blockingWorkflows` not finished (`unfinishedRuns`).
+ */
+export const readPlanFacts = (
+  repo: Repo,
+  options: { planNumber: number | null; blocking: BlockingWorkflow[]; named?: (body: string) => number[] },
+): Omit<PlanFacts, 'readAt' | 'planNumber' | 'majorLabel' | 'local'> => {
+  const vars = { owner: repo.owner, name: repo.name };
+  const first = graphqlPartial<{
+    repository: {
+      defaultBranchRef: { name: string };
+      latestRelease: { tagName: string; publishedAt: string } | null;
+      plan?: (Omit<PlanIssue, 'pinned' | 'editedAt'> & { isPinned: boolean; lastEditedAt: string | null }) | null;
+      pullRequests: { nodes: RawPlanPull[] };
+    };
+  }>(
+    `
+      ${PR_FIELDS}
+      ${PLAN_PR_FIELDS}
+      query ($owner: String!, $name: String!${options.planNumber ? ', $plan: Int!' : ''}) {
+        repository(owner: $owner, name: $name) {
+          defaultBranchRef { name }
+          latestRelease { tagName publishedAt }
+          ${options.planNumber ? 'plan: issue(number: $plan) { number title url state isPinned createdAt lastEditedAt body }' : ''}
+          pullRequests(states: [OPEN], first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { nodes { ...planPr } }
+        }
+      }
+    `,
+    options.planNumber ? { ...vars, plan: options.planNumber } : vars,
+  ).repository;
+  const defaultBranch = first.defaultBranchRef.name;
+  const rawPlan = first.plan ?? null;
+  const plan: PlanIssue | null = rawPlan
+    ? {
+        number: rawPlan.number,
+        title: rawPlan.title,
+        url: rawPlan.url,
+        state: rawPlan.state,
+        pinned: rawPlan.isPinned,
+        createdAt: rawPlan.createdAt,
+        editedAt: rawPlan.lastEditedAt,
+        body: rawPlan.body ?? '',
+      }
+    : null;
+  const since = plan ? (plan.editedAt ?? plan.createdAt) : null;
+
+  const issues = new Map<number, PlanFactsIssue>();
+  let after: string | null = null;
+  do {
+    const page: {
+      repository: { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: RawPlanIssue[] } };
+    } = graphql(
+      `
+        ${PLAN_ISSUE_FIELDS}
+        query ($owner: String!, $name: String!, $after: String) {
+          repository(owner: $owner, name: $name) {
+            issues(states: [OPEN], first: 50, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) {
+              pageInfo { hasNextPage endCursor }
+              nodes { ...planIssue }
+            }
+          }
+        }
+      `,
+      after ? { ...vars, after } : vars,
+    );
+    for (const node of page.repository.issues.nodes) issues.set(node.number, toPlanIssue(node));
+    after = page.repository.issues.pageInfo.hasNextPage ? page.repository.issues.pageInfo.endCursor : null;
+  } while (after);
+
+  const pulls = new Map<number, PlanFactsPull>(first.pullRequests.nodes.map((raw) => [raw.number, toPlanPull(raw)]));
+  if (since) {
+    const changed = graphql<{
+      repository: { issues: { nodes: RawPlanIssue[] }; pullRequests: { nodes: RawPlanPull[] } };
+    }>(
+      `
+        ${PR_FIELDS}
+        ${PLAN_PR_FIELDS}
+        ${PLAN_ISSUE_FIELDS}
+        query ($owner: String!, $name: String!, $since: DateTime!) {
+          repository(owner: $owner, name: $name) {
+            issues(states: [CLOSED], first: 100, filterBy: { since: $since }, orderBy: { field: UPDATED_AT, direction: DESC }) {
+              nodes { ...planIssue }
+            }
+            pullRequests(states: [MERGED, CLOSED], first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
+              nodes { ...planPr }
+            }
+          }
+        }
+      `,
+      { ...vars, since },
+    ).repository;
+    for (const node of changed.issues.nodes)
+      if (node.closedAt && node.closedAt > since) issues.set(node.number, toPlanIssue(node));
+    for (const node of changed.pullRequests.nodes)
+      if ((node.mergedAt ?? node.closedAt ?? '') > since) pulls.set(node.number, toPlanPull(node));
+  }
+
+  // every number the plan names, read once
+  const wanted = [...new Set(plan && options.named ? options.named(plan.body) : [])].filter(
+    (n) => !issues.has(n) && !pulls.has(n) && n !== plan?.number,
+  );
+  for (let i = 0; i < wanted.length; i += 50) {
+    const chunk = wanted.slice(i, i + 50);
+    const data = graphqlPartial<{ repository: Record<string, ({ __typename: string } & (RawPlanIssue | RawPlanPull)) | null> }>(
+      `
+        ${PR_FIELDS}
+        ${PLAN_PR_FIELDS}
+        ${PLAN_ISSUE_FIELDS}
+        query ($owner: String!, $name: String!) {
+          repository(owner: $owner, name: $name) {
+            ${chunk.map((n) => `n${n}: issueOrPullRequest(number: ${n}) { __typename ...planIssue ...planPr }`).join('\n')}
+          }
+        }
+      `,
+      vars,
+    ).repository;
+    for (const n of chunk) {
+      const node = data[`n${n}`];
+      if (!node) continue;
+      if (node.__typename === 'PullRequest') pulls.set(n, toPlanPull(node as RawPlanPull));
+      else issues.set(n, toPlanIssue(node as RawPlanIssue));
+    }
+  }
+
+  readFiles(repo, [...pulls.values()]);
+  const branched = [...issues.values()].filter((issue) => issue.state === 'OPEN' && issue.parts.length && issue.branches.length === 1);
+  for (let i = 0; i < branched.length; i += EPICS_PER_QUERY) {
+    const chunk = branched.slice(i, i + EPICS_PER_QUERY);
+    const merged = graphqlPartial<{ repository: Record<string, { nodes: { headRefName: string; body: string }[] } | null> }>(
+      `query ($owner: String!, $name: String!${chunk.map((e) => `, $b${e.number}: String!`).join('')}) {
+        repository(owner: $owner, name: $name) {
+          ${chunk.map((e) => `m${e.number}: pullRequests(baseRefName: $b${e.number}, states: [MERGED], first: 100) { nodes { headRefName body } }`).join('\n')}
+        }
+      }`,
+      { ...vars, ...Object.fromEntries(chunk.map((e) => [`b${e.number}`, e.branches[0]])) },
+    ).repository;
+    for (const epic of chunk) {
+      const prs = merged[`m${epic.number}`]?.nodes ?? [];
+      epic.partsMerged = epic.parts
+        .filter((part) =>
+          prs.some(
+            (pr) =>
+              closes(pr.body ?? '').has(part.number) ||
+              pr.headRefName.startsWith(`${part.number}-`) ||
+              (issues.get(part.number)?.branches ?? []).includes(pr.headRefName),
+          ),
+        )
+        .map((part) => part.number);
+    }
+  }
+  for (const issue of branched) {
+    try {
+      const compare = JSON.parse(
+        gh([
+          'api',
+          `repos/${repo.owner}/${repo.name}/compare/${encodeURIComponent(defaultBranch)}...${encodeURIComponent(issue.branches[0])}`,
+          '--jq',
+          '{behind: .behind_by, files: [.files[]? | .filename, (.previous_filename // empty)]}',
+        ]),
+      ) as { behind: number; files: string[] };
+      issue.behind = compare.behind;
+      issue.files = [...new Set(compare.files)];
+    } catch {
+      // the branch is not on GitHub: no distance, no files
+    }
+  }
+
+  let release: PlanFacts['release'] = null;
+  if (first.latestRelease) {
+    let commitsSince: number | null = null;
+    try {
+      commitsSince = Number(
+        gh([
+          'api',
+          `repos/${repo.owner}/${repo.name}/compare/${encodeURIComponent(first.latestRelease.tagName)}...${encodeURIComponent(defaultBranch)}`,
+          '--jq',
+          '.ahead_by',
+        ]),
+      );
+    } catch {
+      commitsSince = null;
+    }
+    release = { tag: first.latestRelease.tagName, publishedAt: first.latestRelease.publishedAt, commitsSince };
+  }
+
+  return {
+    repo,
+    defaultBranch,
+    plan,
+    issues: [...issues.values()].sort((a, b) => a.number - b.number),
+    pulls: [...pulls.values()].sort((a, b) => a.number - b.number),
+    release,
+    running: unfinishedRuns(repo, options.blocking),
+  };
+};
+
+/** The state of each number: an issue open or closed, a pull request open, merged or closed; 50 a query. */
+export const readStates = (repo: Repo, numbers: number[]): Map<number, 'OPEN' | 'CLOSED' | 'MERGED'> => {
+  const out = new Map<number, 'OPEN' | 'CLOSED' | 'MERGED'>();
+  const list = [...new Set(numbers)];
+  for (let i = 0; i < list.length; i += 50) {
+    const chunk = list.slice(i, i + 50);
+    const data = graphqlPartial<{ repository: Record<string, { state: 'OPEN' | 'CLOSED' | 'MERGED' } | null> }>(
+      `query ($owner: String!, $name: String!) {
+        repository(owner: $owner, name: $name) {
+          ${chunk.map((n) => `n${n}: issueOrPullRequest(number: ${n}) { ... on Issue { state } ... on PullRequest { state } }`).join('\n')}
+        }
+      }`,
+      { owner: repo.owner, name: repo.name },
+    ).repository;
+    for (const n of chunk) {
+      const state = data[`n${n}`]?.state;
+      if (state) out.set(n, state);
+    }
+  }
+  return out;
+};
+
+/** The body of an issue, and whether it is open; null when it is not an issue of the repository. */
+export const readIssueBody = (repo: Repo, number: number): { number: number; url: string; state: 'OPEN' | 'CLOSED'; body: string } | null =>
+  graphqlPartial<{ repository: { issue: { number: number; url: string; state: 'OPEN' | 'CLOSED'; body: string } | null } }>(
+    `query ($owner: String!, $name: String!, $n: Int!) {
+      repository(owner: $owner, name: $name) { issue(number: $n) { number url state body } }
+    }`,
+    { owner: repo.owner, name: repo.name, n: number },
+  ).repository.issue;

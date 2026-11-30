@@ -1,8 +1,12 @@
 {
-  "$comment": "The .claude/v2.json of magma-design-system/magma, as its docs/WORKFLOW.md and the scripts of PR #1320 describe it. The preview serves on ports other than the checkout's (Storybook 6006, studio 5177).",
+  "$comment": "The .claude/v2.json of magma-design-system/magma, as its docs/WORKFLOW.md and the scripts of PR #1320 describe it. The preview serves on ports other than the checkout's (Storybook 6006, studio 5177). The plan of the open work is the pinned #1623; its major lane, Magma 3, is labelled breaking change.",
   "merge": {
     "method": "queue",
     "blockingWorkflows": [{ "workflow": "publish.yml", "event": "workflow_dispatch" }]
+  },
+  "plan": {
+    "issue": 1623,
+    "majorLabel": "breaking change"
   },
   "preview": {
     "install": "npm ci",
