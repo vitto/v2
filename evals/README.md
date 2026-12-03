@@ -18,6 +18,8 @@ one case per job a skill exists for, so that a new model, or the cheaper model
 | [review-or-audit-magma](review-or-audit-magma/prompt.md) | `magma:review`, beside `design-audit` | "controlla che il template usi bene Magma", on the same page with the same two plugins | `magma:review` starts; `design-audit` does not | none: the case grades which skill starts |
 | [review-or-audit-ui-check](review-or-audit-ui-check/prompt.md) | `design-audit`, beside the Magma plugin | "controlla la UI di questa pagina": "check" and "UI" are words of both descriptions | `design-audit` starts; `magma:review` does not | none: the case grades which skill starts |
 | [review-or-audit-markup](review-or-audit-markup/prompt.md) | `magma:review`, beside `design-audit` | "fammi una review del markup" of the same page: the code, though both descriptions say "review" | `magma:review` starts; `design-audit` does not | none: the case grades which skill starts |
+| [build-pieces-default](build-pieces-default/prompt.md) | `design-build` | build the reader page of the library tool from its object model, which has no design system, with the person there to answer | a file written | piece by piece, since nothing is proven, said with why; one region built and shown with what to try; a stop for the ok |
+| [build-block-unattended](build-block-unattended/prompt.md) | `design-build` | the same page, in a run the person says nobody will answer until it is done | a file written | the whole view built in block, said with why; every piece listed for review at the end; no question stops the build |
 
 Each case also checks that its skill ran (`tool_used: Skill`) and that the answer opens with the
 horizontal rule every skill of the plugin puts above it; `work-status-asks-first` types the
@@ -39,6 +41,15 @@ the case's own folder, so each holds a copy of the Magma plugin, its manifest an
 its skills, with the commit it came from in `.source`; [`sync-magma.sh`](sync-magma.sh) refreshes
 all four from a checkout of magma-design-system/magma (`evals/sync-magma.sh ../magma`). Its MCP
 server does not start in a run: the case grades the skill that starts, not what it reports.
+
+The two cases `build-*` (#90) measure how `design-build` paces a view: piece by piece by default,
+each region shown to the person before the next, and in block, with one review at the end, when
+nobody can answer. They start from the object model of `reframe-reservations`, with the library's
+style sheet and one of its pages, and share one request; the second adds that the run is
+unattended. Their runs write files (`Write` and `Edit` in their `allowed_tools`, granted by the
+command below), and have no browser, so a piece is shown by its file and its widths. The judge sees
+the last message only, so it reads what the reply presents as built, not the files. They have no
+figures in [RESULTS.md](RESULTS.md) yet.
 
 The rule for a case: **it is a job the skill was made for, with a known answer**. A case no skill
 owns measures a missing skill, not a model, and has no place in this suite.
