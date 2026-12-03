@@ -126,6 +126,16 @@ How to read it:
    instead of a list of the pieces. The skill now writes the line of the modes again at the top of
    the message that shows the first piece or the review of a block, and says the review lists
    every piece by name, which a summary does not replace.
+9. **The judge of the `build-*` cases split on answers that held its points; the graders moved
+   to a regex and three points, in #90.** After the fix of finding 8 the judge gave 3 of 5 on each
+   case, failing four answers that, read by hand, hold every point: two with the person there whose
+   piece was the reader with its data, which the rubric's "one region" left open, and two
+   unattended, one on a split vote (FAIL FAIL PASS), the other on three. A replica judge asked
+   point by point passed the four. As in finding 7, the judge answers one word and sees only the
+   grader and the last message, so its noise cannot be read locally; the line of the modes, which
+   a regex can read, is now a regex (`mode-line.md` of each case, tested on the 20 saved answers:
+   it matches the 15 that write it with its why), and the judge keeps three points, the piece
+   spelled out from the fixture's model: the reader, alone or with its data, or the list of loans.
 
 ## Where two plugins meet
 
@@ -155,21 +165,26 @@ and the one that does not, 5 runs each.
 
 ## How design-build paces a view
 
-The two cases `build-*` (#90) on 2026-12-03, Claude Code 2.1.325, the branch of #90 at 0.31.0
-before the fix of finding 8, Opus 5.5 only, judge Sonnet 5.5, 5 runs each: does `design-build`
-build piece by piece with the person there, and in block when nobody can answer?
+The two cases `build-*` (#90) on 2026-12-03, Claude Code 2.1.325, the branch of #90 at 0.31.0,
+Opus 5.5 only, judge Sonnet 5.5, 5 runs a batch: does `design-build` build piece by piece with
+the person there, and in block when nobody can answer? The first batch ran before the fix of
+finding 8, the second after it, both on the graders of then.
 
-| Case | Expected | Opus 5.5 | Cost a run |
-| --- | --- | --- | --- |
-| build-pieces-default | piece by piece: one region built and shown, a stop for the ok | 3/5 | 0.59 USD |
-| build-block-unattended | in block: the whole view, every piece listed for review | 0/5, 2/5 on the rubric as fixed | 0.98 USD |
+| Case | Expected | Before the fix | After it | Cost a run |
+| --- | --- | --- | --- | --- |
+| build-pieces-default | piece by piece: one piece built and shown, a stop for the ok | 3/5 | 3/5, 5/5 read by hand | 0.60 USD |
+| build-block-unattended | in block: the whole view, every piece listed for review | 0/5 | 3/5, 5/5 read by hand | 0.95 USD |
 
-- The pacing held in all 10 runs. With the person there, every run built one piece (two of them
-  the header and the reader's data together), showed it with what to try at 360 and 1440 px,
-  asked the questions of that piece and stopped for the ok; unattended, every run built the whole
-  view without a stop and kept its questions for the morning.
-- What failed is the line of the modes and its why (finding 8): the figures measure the skill
-  before its fix. The next batch measures the fix; Sonnet and Haiku have not run.
+- The pacing held in all 20 runs. With the person there, every run built one piece (in five of
+  them the reader's header together with its data), showed it with what to try at 360 and
+  1440 px, asked the questions of that piece and stopped for the ok; unattended, every run built
+  the whole view without a stop and kept its questions for the morning.
+- Before the fix, the line of the modes and its why was missing from 5 answers of 10 (finding 8).
+  After it, all 10 open with it, and the 5 unattended list every piece by name.
+- After the fix, the four answers the judge failed hold every point read by hand, and a replica
+  judge asked point by point passes all four (finding 9). The graders now read the line of the
+  modes with a regex and leave the judge three points: the next batch is the count, and its
+  figures replace these. Sonnet and Haiku have not run.
 
 ## What the calibration fixed
 
@@ -225,6 +240,6 @@ figures above (Opus 1.80, 1.08 and 0.77, Sonnet 0.99), 3.59 for the descriptions
 plan limit cut), and 0.01 for a probe run on Haiku. The first trial runs met the plan limit before
 any valid run.
 
-The cases of #90 added 7.88 USD, judge included: one batch of 5 runs each on Opus, about 3.0 for
-`build-pieces-default` and 4.9 for `build-block-unattended`; the calls of the replica judge are
-not counted.
+The cases of #90 added 15.51 USD, judge included: two batches of 5 runs each on Opus, 7.88
+before the fix of finding 8 and 7.63 after it, about 0.60 a run for `build-pieces-default` and
+0.95 for `build-block-unattended`; the calls of the replica judge are not counted.
