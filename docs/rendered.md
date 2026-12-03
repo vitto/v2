@@ -56,7 +56,7 @@ A seen check is never a pass without its screenshot. The screenshots stay beside
 
 ## In design-build: two rounds
 
-After building, shoot and measure, fix, shoot and measure again: two rounds of fixing at most. What still fails after the second is handed over as failing, with its screenshot and its row, never hidden. Two rounds are enough for the fix of a fix, such as a gap fixed at the widest width that breaks the narrowest; each round costs screenshots, which is context, and a check the design system makes fail would go round forever.
+After building each piece, shoot and measure it at its widths (`--selector=<css>` for its region), fix, shoot and measure again: two rounds of fixing at most, then show it to the person. A view built in block goes through the same rounds once, whole, before the review at the end. What still fails after the second round is shown as failing, with its screenshot and its row, never hidden. Two rounds are enough for the fix of a fix, such as a gap fixed at the widest width that breaks the narrowest; each round costs screenshots, which is context, and a check the design system makes fail would go round forever.
 
 ## In design-audit
 

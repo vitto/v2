@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Catalogo - Prestiti - Biblioteca civica</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <span class="app-name">Biblioteca civica - Prestiti</span>
+    <nav class="app-nav" aria-label="Menu">
+      <a href="catalogo.html" aria-current="page">Catalogo</a>
+      <a href="banco.html">Banco prestiti</a>
+      <a href="report.html">Report mensile</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Catalogo</h1>
+    <form class="search" role="search">
+      <div class="field">
+        <label for="q">Cerca un titolo o un autore</label>
+        <input id="q" name="q" type="search">
+      </div>
+      <button class="button" type="submit">Cerca</button>
+    </form>
+    <table class="rows">
+      <thead>
+        <tr><th scope="col">Titolo</th><th scope="col">Autore</th><th scope="col">Copie sullo scaffale</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><a href="scheda-titolo.html?id=t1">Il barone rampante</a></td><td>Italo Calvino</td><td>2 di 3</td></tr>
+        <tr><td><a href="scheda-titolo.html?id=t2">Lessico famigliare</a></td><td>Natalia Ginzburg</td><td><span class="status status--late">0 di 2, tutto in prestito</span></td></tr>
+        <tr><td><a href="scheda-titolo.html?id=t3">La luna e i falo'</a></td><td>Cesare Pavese</td><td>1 di 1</td></tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>

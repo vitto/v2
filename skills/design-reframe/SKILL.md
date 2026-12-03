@@ -55,4 +55,4 @@ The answer ends with the request for the person's yes to these changes, on its l
 
 ## 5. Then build
 
-On the person's yes, update the model file (with the date and what changed); when there were notes, show their coverage report (covered, contradicted, not addressed and where it went). Then build the views with `design-build` and check them with `design-audit`.
+On the person's yes, update the model file (with the date and what changed); when there were notes, show their coverage report (covered, contradicted, not addressed and where it went). Then build the views with `design-build`, piece by piece unless all a piece uses is proven, as it says: each piece shown to the person, and its questions asked, before the next. Once a view's pieces are done, check it with `design-audit`.

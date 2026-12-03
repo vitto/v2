@@ -91,6 +91,25 @@ describe('the skills', () => {
     const doc = readFileSync(path.join(root, 'docs', 'design-system.md'), 'utf8');
     assert.match(doc, /^\*\*DS1\*\* · must · code\./m, 'docs/design-system.md does not define DS1 as a must, code check');
   });
+
+  // #90: a view built whole and reviewed at the end showed one cause, a missing layout, in all 129
+  // screenshots of its review, found again and again instead of once; design-build now builds piece
+  // by piece by default, in block only when all a piece uses is proven, and asks with each piece
+  it('design-build builds piece by piece by default, and nothing keeps the questions of a build for the end', () => {
+    const skill = readFileSync(path.join(root, 'skills', 'design-build', 'SKILL.md'), 'utf8');
+    assert.match(skill, /^\*\*Piece by piece is the default\.\*\*/m, 'skills/design-build/SKILL.md: piece by piece is not the default');
+    assert.match(skill, /unknown never falls through to block/, 'skills/design-build/SKILL.md: an unknown item may fall through to block');
+    for (const file of ['skills/design-build/SKILL.md', 'docs/decisions-log.md', 'principles/README.md']) {
+      const text = readFileSync(path.join(root, file), 'utf8');
+      assert.doesNotMatch(
+        text,
+        /never one by one while building|never mid-flow|asked at the end with the others/,
+        `${file} keeps the questions of a build for the end`,
+      );
+    }
+    const doc = readFileSync(path.join(root, 'docs', 'design-system.md'), 'utf8');
+    assert.match(doc, /^## 5\. How settled an item is$/m, 'docs/design-system.md: no step 5, which design-build cites for the block mode');
+  });
 });
 
 describe('the manifests', () => {
