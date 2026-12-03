@@ -48,8 +48,8 @@ nobody can answer. They start from the object model of `reframe-reservations`, w
 style sheet and one of its pages, and share one request; the second adds that the run is
 unattended. Their runs write files (`Write` and `Edit` in their `allowed_tools`, granted by the
 command below), and have no browser, so a piece is shown by its file and its widths. The judge sees
-the last message only, so it reads what the reply presents as built, not the files. They have no
-figures in [RESULTS.md](RESULTS.md) yet.
+the last message only, so it reads what the reply presents as built, not the files. Their first
+figures, before the fix of finding 8, are in [RESULTS.md](RESULTS.md).
 
 The rule for a case: **it is a job the skill was made for, with a known answer**. A case no skill
 owns measures a missing skill, not a model, and has no place in this suite.
