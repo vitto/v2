@@ -2,7 +2,7 @@
 
 The principles are written up front, from practice and from the sources they name. Then they meet real work, where the person decides things they do not cover, or decides against them for a reason. The decisions log keeps those decisions, so a principle changes when they agree: never on one case, always on the person's yes.
 
-`design-build` and `design-audit` write to it at the end of a session; `scripts/decisions.ts` checks each entry, counts, and says when a principle has enough to change.
+`design-build` writes to it as the person decides, on each piece it shows (or on the review of a view built in block); `design-audit` at the end of an audit. `scripts/decisions.ts` checks each entry, counts, and says when a principle has enough to change.
 
 ## Where it lives
 
@@ -25,7 +25,7 @@ Two signals:
 
 Three conditions, or the practice dies:
 
-- **Ask few, ask at the end.** The questions gather at the end of the session, in one message, never mid-flow, and only for what counts: a `must` that fails, a check of a draft, a correction. For each, ask why in one line when the person has not said it. Asked every time, the answer becomes "my choice" without a thought, or the skill stops being used.
+- **Ask few, ask when the person looks.** `design-build` asks with each piece it shows, about that piece only, in the message that shows it, so a correction is recorded at once and the next piece is built with it; in block, after the list of the pieces, together. `design-audit` asks at the end of its report, together. Never while a piece is being built, and only for what counts: a `must` that fails, a check of a draft, a correction. For each, ask why in one line when the person has not said it. Asked every time, the answer becomes "my choice" without a thought, or the skill stops being used.
 - **Corrections, not only checks.** Capture starts from both, not from the audit alone.
 - **The sources stay as a counterweight.** The person's practice comes before the sources, but it sees them: otherwise the rules drift into habits, the less good ones included.
 

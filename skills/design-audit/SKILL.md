@@ -72,7 +72,7 @@ The report ends with a **Summary**, apart from the table: the conclusions the ta
 
 Every sentence of the Summary cites a row of the table (`#3`) or a section of the object model. A sentence that cites neither carries the label **opinion**. A summary that could be written without running the audit ("good overall, a few issues") is not one.
 
-When the audit runs as the check at the end of `design-build` or `design-reframe`, the person has just seen the work: the Summary can be the goal line alone.
+When the audit runs as the check at the end of `design-build` or `design-reframe`, the person has just seen the work: the Summary can be the goal line alone, and a question the person already answered on a piece of the build is not asked again.
 
 Change nothing unless asked: the audit reports. `docs/pilot-audit.md`, at the root of this plugin, is an example of the report, Summary included.
 

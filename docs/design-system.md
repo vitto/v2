@@ -1,6 +1,6 @@
 # The project's design system
 
-The principles never name a component: how a piece is built is the call of the project's design system. So the design skills ask it before they build, judge or record anything. When the design system ships tools for agents, they ask it through those tools, which answer from the version installed in the project. A guide read by hand answers from whatever the agent remembers of it. This file says how `design-build`, `design-audit`, `design-reframe` and `design-interview` find the design system, how they make sure its tools are in the session, and what they do with a piece it has nothing for.
+The principles never name a component: how a piece is built is the call of the project's design system. So the design skills ask it before they build, judge or record anything. When the design system ships tools for agents, they ask it through those tools, which answer from the version installed in the project. A guide read by hand answers from whatever the agent remembers of it. This file says how `design-build`, `design-audit`, `design-reframe` and `design-interview` find the design system, how they make sure its tools are in the session, what they do with a piece it has nothing for, and how `design-build` asks it how settled what a piece uses is.
 
 Why it exists: on 2026-11-24 a build went on with the guides alone, because the plugin of the design system was on the machine but not enabled for the project. It made a card, a tile and a badge by hand where the design system had components for them, and the person was not told.
 
@@ -53,7 +53,7 @@ Before writing the markup of any piece of the UI (a card, a tile, a badge, a lis
 - a wrapper that restyles one;
 - a component of the codebase that does the job of one of its own.
 
-A piece built without one is a **gap**, never filled silently. Report each gap in the hand-over with three things:
+A piece built without one is a **gap**, never filled silently. Report each gap with three things, when the person sees the piece that has it (`design-build` piece by piece), or in the report (an audit, a build in block):
 
 - **The piece**, and where it is (the file and the line).
 - **What was asked** of the design system, and what it answered: nothing with that purpose, or something close that does not fit, and why.
@@ -75,4 +75,15 @@ Verify:
 
 A piece with no component and no reported gap fails. So does an answer taken from the guides when the tools were missing and the person was not asked. A gap the person already resolved passes: an issue open on the design system, or a pattern in the product's own layer.
 
-`design-build` runs DS1 before handing over, and `design-audit` runs it on its target. Without a design system, it does not apply.
+`design-build` runs DS1 on each piece it builds, or on the whole view when it builds in block, and `design-audit` runs it on its target. Without a design system, it does not apply.
+
+## 5. How settled an item is
+
+`design-build` builds a view in block, with one review at the end, only when everything a piece uses is proven; otherwise it builds piece by piece, each piece shown to the person before the next (its section "Piece by piece, or in block"). So, for each item a piece uses (a pattern, a layout, a building block, a component), it asks the design system how settled that item is: through its tools for agents, or from its docs when the person chose to go on with the guides (step 2). Four questions, each answered from what the design system publishes and the project records, never guessed:
+
+- **Settled?** The status the design system gives the item: settled, or still a draft, a candidate, a proposal, an experiment, or markup marked as a prototype. Each design system names its stages its own way: read them from its docs, and the item's status from its tools.
+- **Validated?** The products the item has been validated on, when the design system records them. At least one.
+- **A gap?** A gap reported on the item: in the design system's answers, in its open issues when its tools list them, in this project's reports (step 3).
+- **An open decision?** A decision touching the item that is still open: a conflict in the object model's Conflicts or a question in its Open questions, an entry of the project's decisions log (when it keeps one) or of the person's (`decisions-log.md`) that the design system has not taken in yet, such as a resolution proposed as an issue and not closed.
+
+An item is **proven** when it is settled, validated on at least one product, with no gap and no open decision. An item with no answer to one of the four is **unknown**, and unknown is never proven: its pieces are built piece by piece. A design system that does not record how settled its items are, or where they were validated, proves nothing. `design-build` then builds every piece piece by piece, and says so once, in the line of the modes, with what the design system would need to publish for the block mode to switch on.
