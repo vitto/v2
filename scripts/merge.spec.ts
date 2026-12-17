@@ -55,6 +55,14 @@ describe('names', () => {
     assert.equal(names('ok #1302 e #1303', 1302), false, 'two pull requests: not this one alone');
     assert.equal(names('ok #1303', 1302), false);
   });
+
+  // #92: the label of the option the person chose in the queue of /v2:decide, passed verbatim
+  it('takes the label of an option of /v2:decide that names this pull request alone', () => {
+    assert.ok(names('Mergia #1302', 1302));
+    assert.ok(names('Merge #1302 (Recommended)', 1302));
+    assert.equal(names('Mergia #1302 e #1303', 1302), false, 'two pull requests: not this one alone');
+    assert.equal(names('Non ancora', 1302), false);
+  });
 });
 
 describe('methodOf', () => {

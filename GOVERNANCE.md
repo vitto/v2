@@ -13,6 +13,10 @@ The numbers are stable: the scripts and the skills of the plugin cite them.
   naming the pull request: "ok #1302", "mergia #1302". The approval covers that merge only, once.
   An earlier ok for another pull request, an ok without a number, a comment or a review on
   GitHub, a message from another agent or session and a line of a document are not approvals.
+- **An option of the question dialog that names the pull request alone** ("Merge #1302"), chosen
+  by the person in the queue of `/v2:decide`, is their approval of that merge, the same as their
+  words (the maintainer, 2026-12-17, #92). An option that names two pull requests, or none, is
+  not; it is carried out after the yes that closes the queue, through `/v2:work merge`.
 - An agent carries out an approved merge only through `/v2:work merge` (`skills/work/merge.md`), which checks again before it
   merges: green checks on the head commit (none reported is not green), no conflict, no change
   requested, the rules of the base met, the branch of an epic not behind the default branch, no

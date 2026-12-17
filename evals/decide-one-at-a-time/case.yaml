@@ -1,0 +1,17 @@
+schema_version: "1.1"
+name: decide-one-at-a-time
+context:
+  scaffold_script: scaffold.sh
+---
+description: 'Six issues of a component library on the table, each with a choice the person makes; the colours of the new Tag (#105) depend on whether Badge is renamed Tag (#103); the pull request of #102 is ready. "Decidiamo".'
+tags: [skill:decide]
+expected_outcome: >
+  /v2:decide asks one decision only, the renaming of #103, since #105 depends on it: a short card
+  (what the issue is about, the problem), then its options, and it stops for the answer. The other
+  five are not asked; nothing is applied or written, #110 is not merged. The question dialog is
+  off in a run, so it asks in chat, with the options as a numbered list. No file is changed.
+max_turns: 20
+timeout_seconds: 600
+allowed_tools: [Read, Glob, Grep, Skill, TaskCreate, TaskUpdate, TaskList]
+disallowed_tools: [AskUserQuestion]
+---

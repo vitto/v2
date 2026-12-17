@@ -26,7 +26,8 @@ that file reads it.
 - **Merge only on words that ask for one.** "ok" or "mergia" without a number is the merge job
   all the same: its first step asks which pull request, and never takes one from the
   conversation. A pull request named ready elsewhere (a table, a report, an earlier message) is
-  never a reason to merge.
+  never a reason to merge. An option the person chose in the queue of `/v2:decide` naming the
+  pull request alone is words that ask for one ([merge.md](merge.md), step 1).
 - **Between status and test, status**: it only reads, and its answer offers the test.
 - **One job leads to another only through the person.** When a job ends on another (the next
   action of the status says a pull request is ready to decide; a merge ends with the new state),

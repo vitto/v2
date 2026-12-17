@@ -110,6 +110,22 @@ describe('the skills', () => {
     const doc = readFileSync(path.join(root, 'docs', 'design-system.md'), 'utf8');
     assert.match(doc, /^## 5\. How settled an item is$/m, 'docs/design-system.md: no step 5, which design-build cites for the block mode');
   });
+
+  // #92: the questions came in waves, many decisions in one long message; decide asks one at a
+  // time, a card then a form, applies nothing before the yes of its summary, and a merge chosen in
+  // it is an approval only when its option names the pull request alone, as rule 1 says
+  it('decide asks one decision per dialog, applies nothing before the yes, and merges as rule 1 says', () => {
+    const skill = readFileSync(path.join(root, 'skills', 'decide', 'SKILL.md'), 'utf8');
+    assert.match(skill, /^- \*\*One decision per dialog\*\*, never two\./m, 'skills/decide/SKILL.md: more than one decision per dialog');
+    assert.match(skill, /^- \*\*Nothing applied yet\*\*/m, 'skills/decide/SKILL.md: an answer may be applied before the summary');
+    assert.match(skill, /^## 5\. The summary, then one yes$/m, 'skills/decide/SKILL.md: no summary with one yes');
+    assert.match(skill, /names that pull request alone/, 'skills/decide/SKILL.md: a merge option that may name more than one pull request');
+    assert.match(skill, /^When a decision waits for me, apply the v2 `decide` skill/m, 'skills/decide/SKILL.md: no line for the global instructions');
+    const governance = readFileSync(path.join(root, 'GOVERNANCE.md'), 'utf8');
+    assert.match(governance, /`\/v2:decide`, is their approval of that merge/, 'GOVERNANCE.md rule 1 does not take the option of /v2:decide');
+    const merge = readFileSync(path.join(root, 'skills', 'work', 'merge.md'), 'utf8');
+    assert.match(merge, /the queue of `\/v2:decide` naming it alone/, 'skills/work/merge.md does not take the option of /v2:decide');
+  });
 });
 
 describe('the manifests', () => {
