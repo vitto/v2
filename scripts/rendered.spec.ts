@@ -21,7 +21,7 @@ import {
   type Token,
 } from './lib/measure.ts';
 import { decodePng, pixelAt } from './lib/png.ts';
-import { addressOf, check, onPixels, report, section, themesOf, widthsOf, type Run } from './rendered.ts';
+import { addressOf, check, onPixels, removeProfile, report, section, themesOf, widthsOf, type Run } from './rendered.ts';
 
 const near = (actual: number, expected: number, within = 0.01) =>
   assert.ok(Math.abs(actual - expected) <= within, `${actual} is not ${expected}`);
@@ -427,5 +427,28 @@ describe('in Chrome', { skip: !chrome ? 'no Chrome on this computer' : process.e
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
+  });
+});
+
+describe('removeProfile', () => {
+  it('deletes the profile of Chrome; one it cannot delete is said on stderr and left, never thrown (#98)', () => {
+    const profile = mkdtempSync(path.join(tmpdir(), 'v2-rendered-profile-'));
+    writeFileSync(path.join(profile, 'Preferences'), '{}');
+    assert.equal(removeProfile(profile), true);
+    assert.equal(existsSync(profile), false);
+
+    // what Chrome's helpers cause when they still write into it: rmSync throws after its retries
+    const busy = (() => {
+      throw Object.assign(new Error("ENOTEMPTY: directory not empty, rmdir '/tmp/p/Default'"), { code: 'ENOTEMPTY' });
+    }) as typeof rmSync;
+    const write = process.stderr.write;
+    let said = '';
+    process.stderr.write = ((chunk: string) => ((said += chunk), true)) as typeof process.stderr.write;
+    try {
+      assert.equal(removeProfile('/tmp/p', busy), false);
+    } finally {
+      process.stderr.write = write;
+    }
+    assert.match(said, /the Chrome profile is left in \/tmp\/p: ENOTEMPTY/);
   });
 });
