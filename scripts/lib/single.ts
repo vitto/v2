@@ -36,6 +36,7 @@ import {
   closes,
   holds,
   issueItem,
+  developRefused,
   mergeCommand,
   pullTable,
   type Landing,
@@ -165,7 +166,7 @@ export const nextOf = (piece: Piece, landing: Landing): string[] => {
     else {
       const method = pr.baseRefName === piece.defaultBranch ? landing.method : 'merge';
       out.push(
-        `${link(pr.number, pr.url)} is ready to merge into \`${pr.baseRefName}\`: it waits for your ok ("ok #${pr.number}", then \`${mergeCommand(pr.number, method)}\`).`,
+        `${link(pr.number, pr.url)} is ready to merge into \`${pr.baseRefName}\`: it waits for your ok ("ok #${pr.number}", then \`${mergeCommand(pr, method)}\`).`,
       );
     }
   }
@@ -179,7 +180,7 @@ export const nextOf = (piece: Piece, landing: Landing): string[] => {
     else if (piece.issue) {
       const base = piece.epic?.branch ?? piece.defaultBranch;
       out.push(
-        `No branch yet: \`gh issue develop ${piece.issue.number} --base ${base}\` links one to the issue (GOVERNANCE.md rule 3).`,
+        `No branch yet: \`gh issue develop ${piece.issue.number} --base ${base}\` links one to the issue (GOVERNANCE.md rule 3). ${developRefused(piece.issue.number, base)}`,
       );
     }
   }

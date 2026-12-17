@@ -162,7 +162,7 @@ describe('nextActions', () => {
   it('asks for the branch of the epic when none or several are linked', () => {
     const none = epic({ branch: null, linkedBranches: [] });
     assert.deepEqual(nextActions(none, rows(none)), [
-      'Create the branch of the epic: `gh issue develop 10 --base main` (rule 2).',
+      'Create the branch of the epic: `gh issue develop 10 --base main` (rule 2). Where it is refused (a Claude Code cloud session), create `10-<slug>` from `main` and push it: the scripts read it by its name, and the person links it from the page of the issue.',
     ]);
     const two = epic({ branch: null, linkedBranches: ['10-a', '10-b'] });
     assert.match(nextActions(two, rows(two))[0], /more than one is linked to #10 \(`10-a`, `10-b`\); pass `--branch=<name>`/);
@@ -172,7 +172,7 @@ describe('nextActions', () => {
     const e = epic({ distance: { ahead: 1, behind: 2 }, parts: [part(20, { mentions: [pr(5, { headRefName: '20-a' })] })] });
     assert.deepEqual(nextActions(e, rows(e)), [
       'Sync `10-epic` with `main` (2 commits behind) before the next merge into it (rule 2).',
-      `[#5](${URL}/pull/5) is ready to merge into \`10-epic\`: it waits for your ok (then \`gh pr merge 5 --merge\`); after it, the open parts sync with \`10-epic\`.`,
+      `[#5](${URL}/pull/5) is ready to merge into \`10-epic\`: it waits for your ok (then \`gh api -X PUT repos/o/r/pulls/5/merge -f merge_method=merge -f sha=<head>\`); after it, the open parts sync with \`10-epic\`.`,
     ]);
   });
 
@@ -209,11 +209,11 @@ describe('nextActions', () => {
     assert.deepEqual(
       nextActions(e, rows(e), { method: 'queue', blocking: [{ workflow: 'publish.yml', event: 'workflow_dispatch' }] }),
       [
-        `[#60](${URL}/pull/60) is ready for the merge queue of \`main\`: it waits for your ok (then \`gh pr merge 60\`, once no \`publish.yml\` (workflow_dispatch) run is in progress, rule 1).`,
+        `[#60](${URL}/pull/60) is ready for the merge queue of \`main\`: it waits for your ok (then \`gh pr merge 60 --match-head-commit <head>\`, once no \`publish.yml\` (workflow_dispatch) run is in progress, rule 1).`,
       ],
     );
     assert.deepEqual(nextActions(e, rows(e)), [
-      `[#60](${URL}/pull/60) is ready to merge into \`main\`: it waits for your ok (then \`gh pr merge 60 --merge\`, rule 1).`,
+      `[#60](${URL}/pull/60) is ready to merge into \`main\`: it waits for your ok (then \`gh api -X PUT repos/o/r/pulls/60/merge -f merge_method=merge -f sha=<head>\`, rule 1).`,
     ]);
   });
 
@@ -234,8 +234,16 @@ describe('blockingText and mergeCommand', () => {
       blockingText([{ workflow: 'a.yml' }, { workflow: 'b.yml', event: 'push' }]),
       ', once no `a.yml` or `b.yml` (push) run is in progress',
     );
-    assert.equal(mergeCommand(7, 'queue'), 'gh pr merge 7');
-    assert.equal(mergeCommand(7, 'merge'), 'gh pr merge 7 --merge');
+    // what scripts/merge.ts runs (#96): the queue through gh pr merge, a merge commit through REST, both on the head
+    assert.equal(mergeCommand({ number: 7, url: `${URL}/pull/7` }, 'queue'), 'gh pr merge 7 --match-head-commit <head>');
+    assert.equal(
+      mergeCommand({ number: 7, url: `${URL}/pull/7` }, 'merge'),
+      'gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge -f sha=<head>',
+    );
+    assert.equal(
+      mergeCommand({ number: 7, url: 'https://x/7' }, 'merge'),
+      'gh api -X PUT repos/<owner>/<repo>/pulls/7/merge -f merge_method=merge -f sha=<head>',
+    );
   });
 });
 

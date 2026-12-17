@@ -6,13 +6,15 @@
   with a pull request each, the open parts sync with it after each merge, and the epic lands in
   the default branch with one pull request. Rule 1: a person decides every merge.
 
-  Where each answer comes from (GitHub, through `gh`, as the person running it sees it):
+  Where each answer comes from (GitHub, through `gh` and its REST API, as the person running it
+  sees it; scripts/lib/github.ts says which call gives what):
 
   - the parts: the native sub-issues of the epic;
   - the branch of the epic: the branch linked to the epic issue (rule 2 creates it with
-    `gh issue develop <epic> --base <default branch>`); no linked branch, or more than one, is
-    "unknown", and `--branch` names it;
-  - the default branch: the repository's (`defaultBranchRef`), never a name written here;
+    `gh issue develop <epic> --base <default branch>`), or, where the link cannot be read (a
+    cloud session refuses the GraphQL API, #96), the branch named `<epic>-...`; none, or more
+    than one, is "unknown", and `--branch` names it;
+  - the default branch: the repository's (`default_branch`), never a name written here;
   - the pull requests of a part: those that mention it (its timeline) and either close it with a
     keyword GitHub reads, in the `#<number>` form rule 3 writes (close, closes, closed, fix,
     fixes, fixed, resolve, resolves, resolved: "Linking a pull request to an issue" in the GitHub
@@ -28,13 +30,14 @@
     order they were opened, as a merge queue takes them; then the parts with no pull request;
     the epic last. With no dependency declared there is no order beyond that: nothing is guessed
     from the content;
-  - the checks: the rollup of the last commit of the pull request (none reported is not green);
+  - the checks: the check runs and statuses of the head commit of the pull request, rolled up
+    (none reported is not green);
     the conflicts: `mergeable`, which GitHub computes lazily (UNKNOWN until it has); the shared
     files: the files each open pull request changes (its first 100), a warning that the one
     merged second needs a sync with the branch of the epic first;
   - the distance from the default branch: the compare API, ahead and behind;
   - how the epic lands: `merge.method` of .claude/v2.json, else the merge queue of the default
-    branch when GitHub has one (`mergeQueue`), else a merge commit; the workflows that hold it:
+    branch when GitHub has one (a `merge_queue` rule), else a merge commit; the workflows that hold it:
     `merge.blockingWorkflows` of .claude/v2.json.
 
   The report shows one line per part, as the person asked for it on 2026-11-24 (an icon for the
@@ -301,9 +304,23 @@ export const blockingText = (blocking: BlockingWorkflow[]): string =>
         .join(' or ')} run is in progress`
     : '';
 
-/** The command that merges a pull request the person approved, by the method of its base. */
-export const mergeCommand = (n: number, method: MergeMethod): string =>
-  method === 'queue' ? `gh pr merge ${n}` : `gh pr merge ${n} --merge`;
+/**
+ * The command scripts/merge.ts runs for a pull request the person approved, by the method of its
+ * base, on its head commit: a merge commit through the REST API, or the merge queue through
+ * `gh pr merge` (in a Claude Code cloud session, which refuses that, merge.ts takes the host's
+ * auto-merge instead, and says so in its table). The repository comes from the URL of the pull
+ * request.
+ */
+export const mergeCommand = (pr: { number: number; url: string }, method: MergeMethod): string => {
+  const repo = /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.url)?.[1] ?? '<owner>/<repo>';
+  return method === 'queue'
+    ? `gh pr merge ${pr.number} --match-head-commit <head>`
+    : `gh api -X PUT repos/${repo}/pulls/${pr.number}/merge -f merge_method=merge -f sha=<head>`;
+};
+
+/** Where `gh issue develop` is refused (a cloud session: it links through the GraphQL API), what to do instead. */
+export const developRefused = (n: number, base: string): string =>
+  `Where it is refused (a Claude Code cloud session), create \`${n}-<slug>\` from \`${base}\` and push it: the scripts read it by its name, and the person links it from the page of the issue.`;
 
 /** The next steps, in order: what a person decides is said as such, never done. */
 export const nextActions = (
@@ -317,7 +334,7 @@ export const nextActions = (
     return [
       epic.linkedBranches.length > 1
         ? `Name the branch of the epic: more than one is linked to #${n} (${epic.linkedBranches.map((b) => `\`${b}\``).join(', ')}); pass \`--branch=<name>\`.`
-        : `Create the branch of the epic: \`gh issue develop ${n} --base ${def}\` (rule 2).`,
+        : `Create the branch of the epic: \`gh issue develop ${n} --base ${def}\` (rule 2). ${developRefused(n, def)}`,
     ];
   const branch = epic.branch;
   const epicRow = rows.find((row) => row.kind === 'epic');
@@ -341,7 +358,7 @@ export const nextActions = (
     out.push(
       held.length
         ? `${link(next.pr.number, next.pr.url)} is next, and waits: ${held.join(', ')}.`
-        : `${link(next.pr.number, next.pr.url)} is ready to merge into \`${branch}\`: it waits for your ok (then \`${mergeCommand(next.pr.number, 'merge')}\`); after it, the open parts sync with \`${branch}\`.`,
+        : `${link(next.pr.number, next.pr.url)} is ready to merge into \`${branch}\`: it waits for your ok (then \`${mergeCommand(next.pr, 'merge')}\`); after it, the open parts sync with \`${branch}\`.`,
     );
     return out;
   }
@@ -382,7 +399,7 @@ export const nextActions = (
   out.push(
     held.length
       ? `${link(landing.number, landing.url)} waits: ${held.join(', ')}.`
-      : `${link(landing.number, landing.url)} ${ready}: it waits for your ok (then \`${mergeCommand(landing.number, landingWay.method)}\`${blockingText(landingWay.blocking)}, rule 1).`,
+      : `${link(landing.number, landing.url)} ${ready}: it waits for your ok (then \`${mergeCommand(landing, landingWay.method)}\`${blockingText(landingWay.blocking)}, rule 1).`,
   );
   return out;
 };

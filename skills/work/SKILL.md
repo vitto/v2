@@ -47,3 +47,12 @@ the person has to decide.
 
 If a script fails (`gh` not signed in, not a GitHub repository, not an issue), show its error and
 what would fix it.
+
+The scripts read GitHub through its REST API, so they answer in a Claude Code cloud session as
+on a computer (#96). What they could not read there they say in a line above the report (the
+branches linked to an issue, taken by their name): show it with the report. Your own reads go
+through the REST API too, `gh api repos/<owner>/<repo>/issues/<n> --jq '{title, body}'` (a pull
+request is an issue there too; `<owner>/<repo>` is the repository of the folder): `gh issue view`
+and `gh pr view` use GitHub's GraphQL API, which a cloud session refuses (HTTP 403). So does
+`gh issue develop`, which a next action may name: where it is refused, create `<issue>-<slug>`
+from the base and push it, and tell the person to link it from the page of the issue.

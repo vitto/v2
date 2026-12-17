@@ -147,7 +147,7 @@ describe('renderPiece', () => {
     assert.ok(lines.includes(`| [7](${URL}/pull/7) | ? | a \\| b<br>\`30-b\` | \`10-epic\` | ready |`));
     assert.match(text, /\n\n---\n\n\*\*Pull requests\*\*\n\n\| # \| Domain \| Details \| Into \| State \|\n/, 'a rule between the blocks');
     assert.match(text, /\n\n---\n\n\*\*Next action\*\*\n/);
-    assert.ok(lines.includes(`- [#7](${URL}/pull/7) is ready to merge into \`10-epic\`: it waits for your ok ("ok #7", then \`gh pr merge 7 --merge\`).`));
+    assert.ok(lines.includes(`- [#7](${URL}/pull/7) is ready to merge into \`10-epic\`: it waits for your ok ("ok #7", then \`gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge -f sha=<head>\`).`));
     assert.ok(lines.includes('- `magma-wt-b` holds work GitHub has not seen: 2 uncommitted files.'));
   });
 
@@ -165,7 +165,11 @@ describe('renderPiece', () => {
     assert.ok(lines.includes('Worktree: `magma-wt-30` (detached, 104 commits behind `main`): 28 uncommitted files, 1 commit no remote branch holds.'));
     assert.ok(lines.includes('None.'));
     assert.ok(lines.includes('- `magma-wt-30` holds work GitHub has not seen: 28 uncommitted files, 1 commit no remote branch holds, on no branch.'));
-    assert.ok(lines.includes('- No branch yet: `gh issue develop 30 --base main` links one to the issue (GOVERNANCE.md rule 3).'));
+    assert.ok(
+      lines.includes(
+        '- No branch yet: `gh issue develop 30 --base main` links one to the issue (GOVERNANCE.md rule 3). Where it is refused (a Claude Code cloud session), create `30-<slug>` from `main` and push it: the scripts read it by its name, and the person links it from the page of the issue.',
+      ),
+    );
   });
 
   it('bases the branch of a part on the branch of its epic, and says when a branch has no pull request', () => {

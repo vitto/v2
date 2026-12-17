@@ -44,10 +44,14 @@ Gather every decision that waits:
 
 - **From the conversation**: the questions asked and not answered, the choices you were about to
   ask, the "?" left in an earlier message.
-- **From what the person named**: each issue or pull request (`gh issue view <n> --json
-  title,body,comments`, `gh pr view <n>`), each part of an epic, and what in it waits for the
-  person: an open question in the body, a comment that asks, a proposal nobody decided, a pull
-  request ready to merge.
+- **From what the person named**: each issue or pull request (`gh api
+  repos/<owner>/<repo>/issues/<n> --jq '{title, body}'` and its comments,
+  `gh api repos/<owner>/<repo>/issues/<n>/comments --jq '.[].body'`; a pull request is an issue
+  there too), each part of an epic, and what in it waits for the person: an open question in the
+  body, a comment that asks, a proposal nobody decided, a pull request ready to merge. These are
+  GitHub's REST API, which answers on a computer and in a Claude Code cloud session alike;
+  `gh issue view` and `gh pr view` go through its GraphQL API, which a cloud session refuses
+  (HTTP 403, v2#96). `<owner>/<repo>`: the repository of the folder (`git remote get-url origin`).
 - **From another skill's report**: its questions, in its order.
 
 Then shape it:

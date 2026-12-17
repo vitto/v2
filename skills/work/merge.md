@@ -42,10 +42,23 @@ node ${CLAUDE_PLUGIN_ROOT}/scripts/merge.ts <number> --approved="<the person's w
 ```
 
 The script checks again, checks that the words name this pull request alone, and runs one of two
-commands, on the head commit it saw: `gh pr merge <n> --merge` (a merge commit, which keeps the
-conventional commits a release reads) or `gh pr merge <n>` (the merge queue of the base, when it
-has one). Never run `gh pr merge` yourself, and never pass `--auto`, `--admin`, `--squash` or
-`--rebase`. Never push to the default branch.
+commands, on the head commit it saw: a merge commit through GitHub's REST API
+(`gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=merge -f sha=<head>`, which
+keeps the conventional commits a release reads, on a computer and in a cloud session alike) or
+`gh pr merge <n> --match-head-commit <head>` (the merge queue of the base, when it has one).
+
+In a Claude Code cloud session, which refuses the GraphQL API `gh pr merge` uses (REST cannot add
+to a queue, #96), the script takes the queue through the controlled exception of rule 1, decided
+by the maintainer and tried on 2026-12-17 (magma-design-system/magma#1705): the host's
+auto-merge (`gh api -X PUT repos/<owner>/<repo>/pulls/<n>/ccr/auto_merge -f
+merge_method=merge`), only for a base with a merge queue that makes merge commits and only with
+green checks on the head it checked. It then checks, for up to a minute, that the pull request is in the queue on that
+same head, and revokes the auto-merge otherwise (`DELETE .../ccr/auto_merge`); the row `Method`
+of its table says which. When it was revoked, show the row and stop: the pull request waits.
+
+Never merge yourself (`gh pr merge`, `gh api ... /merge`, `gh api ... /ccr/auto_merge`), and never
+pass `--auto`, `--admin`, `--squash` or `--rebase`, or turn on auto-merge: the script's exception
+is the only one. Never push to the default branch.
 
 ## 4. After it
 

@@ -22,11 +22,24 @@ The numbers are stable: the scripts and the skills of the plugin cite them.
   requested, the rules of the base met, the branch of an epic not behind the default branch, no
   blocking workflow running (`merge.blockingWorkflows` of the project's `.claude/v2.json`, a
   release for example). When anything holds it, the approved pull request waits.
-- A merge is a merge commit (`gh pr merge <n> --merge`), or the merge queue of the base when it
-  has one (`gh pr merge <n>`), always on the head commit that was checked
-  (`--match-head-commit`). **Never `--auto`, `--admin`, `--squash` or `--rebase`**: auto-merge
+- A merge is a merge commit (`PUT /repos/{owner}/{repo}/pulls/<n>/merge` with
+  `merge_method=merge`, the REST form of `gh pr merge <n> --merge`), or the merge queue of the
+  base when it has one (`gh pr merge <n>`), always on the head commit that was checked (`sha`,
+  `--match-head-commit`). **Never `--auto`, `--admin`, `--squash` or `--rebase`**: auto-merge
   merges later without a person, `--admin` goes around the rules and the queue, squash and rebase
-  rewrite the commits a release and the history read.
+  rewrite the commits a release and the history read. The exception below is the only auto-merge
+  allowed, and it never waits on checks.
+- **The one exception to "never auto-merge"**, decided by the maintainer and tried on 2026-12-17
+  (magma-design-system/magma#1705): where GitHub's GraphQL API is refused (a Claude Code cloud
+  session, whose REST API cannot add to a merge queue and whose `gh pr merge` is refused, #96),
+  `/v2:work merge` adds an approved pull request to the queue through the host's auto-merge
+  (`PUT /repos/{owner}/{repo}/pulls/<n>/ccr/auto_merge` with `merge_method=merge`: a queue that
+  squashes or rebases never goes through it), and only when all of these hold: the base has a
+  merge queue; the checks of the head commit that was checked are green, so it never waits on
+  checks; nothing else holds the merge. Right after, it verifies that the pull request is in the
+  queue on that same commit (its head unchanged, an `added_to_merge_queue` event), and revokes
+  the auto-merge (`DELETE .../ccr/auto_merge`) when it is not; the pull request then waits.
+  Anywhere else, auto-merge stays forbidden.
 - Nobody pushes to the default branch, and no pull request is opened from it.
 
 ## 2. One branch per unit of work; an epic converges on its own branch
@@ -49,7 +62,10 @@ The numbers are stable: the scripts and the skills of the plugin cite them.
 ## 3. Every branch starts from an issue and is linked to it
 
 - Create the branch from the issue (`gh issue develop <issue> --base <base>`): it is named
-  `<issue>-<slug>` and linked to the issue. A name alone does not link it.
+  `<issue>-<slug>` and linked to the issue. A name alone does not link it, but the name is what
+  the scripts read where the link cannot be read (a Claude Code cloud session, #96). There
+  `gh issue develop` is refused too (it links through the GraphQL API): create `<issue>-<slug>`
+  from the base and push it, and the person links it from the page of the issue.
 - A pull request body closes its issues with a keyword, **repeated for each issue**
   (`Closes #12, closes #34`); `Refs #56` for an issue related but not resolved. GitHub closes an
   issue only on a merge into the default branch, so the parts of an epic close when the epic
