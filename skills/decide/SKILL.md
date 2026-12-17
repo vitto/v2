@@ -154,20 +154,21 @@ request ready to decide can be a decision of the queue.
   verbatim>"`, which checks again. When something holds it then, it waits, and the report says
   what.
 
-## 7. Once per machine
+## 7. Every session
 
 The skill acts when it is called or when its description matches the moment. For every decision
-of every conversation to come this way, the global instructions of the host need one line that
-calls it: Claude Code reads `~/.claude/CLAUDE.md`, a host that reads AGENTS.md its global
-AGENTS.md. The first time it runs in a conversation, read that file. When no line names `decide`,
-the offer is the last decision of this queue, a card like the others:
+of every conversation to come this way, the start hook of the plugin (`hooks/hooks.json`) puts
+this line in the context of every session where v2 is enabled: at its start, on a resume, after
+a `/clear` and after a compaction.
 
 ```markdown
 When a decision waits for me, apply the v2 `decide` skill: one decision at a time, a short card, then a form.
 ```
 
-That file is the person's, outside the project: the line goes into the summary of step 5 as a
-row, and is written only on its yes. Once it is there, the machine needs nothing more.
+Nothing is written on the machine, so the line is never a decision of the queue: the maintainer
+decided on 2026-12-17 (#94) that the plugin carries it, after the line asked once per machine was
+lost on every cloud session, whose machine is new each time. A line the person wrote earlier in
+their global instructions (`~/.claude/CLAUDE.md`) says the same and can stay.
 
 ## Don't
 
