@@ -99,7 +99,7 @@ The rules every workflow skill follows are in [GOVERNANCE.md](GOVERNANCE.md): a 
 ### What it needs
 
 - Node 24 or later (the scripts are TypeScript run by Node as it is, with no build and no npm dependency);
-- git, and [gh](https://cli.github.com) signed in to GitHub;
+- git, and [gh](https://cli.github.com) signed in to GitHub. The scripts read GitHub through its REST API (`gh api repos/...`), so they answer the same on a computer and in a Claude Code cloud session, which refuses the GraphQL API and the commands of gh built on it (`gh pr view`, `gh repo view`, `gh pr merge`, `gh run list`) (#96). Two things only the GraphQL API gives, and a cloud session goes without: the branches linked to an issue, read there by their name `<issue>-<slug>` (GOVERNANCE.md rule 3), with a line above the report that says so; and adding a pull request to a merge queue, which REST cannot do: there `/v2:work merge` takes the host's auto-merge, the one exception to rule 1's "never auto-merge", decided by the maintainer and tried on 2026-12-17 (magma-design-system/magma#1705), only for a base with a queue and green checks on the head checked, verified in the queue on that head and revoked otherwise. A merge commit goes through REST everywhere. The skills read issues and pull requests through `gh api` for the same reason;
 - a GitHub repository. Epics are issues with [sub-issues](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues); the order of their parts comes from the "blocked by" dependencies.
 
 Everything else is optional, per project, in `.claude/v2.json`.
@@ -201,7 +201,7 @@ For a post with the native video, when the person asks for one instead of the ar
 npm test
 ```
 
-- `node:test`, no dependency. The preview, the worktrees and the configuration are tested on real git repositories in a temporary folder (with a bare repository as origin); the merge end to end with a `gh` of the specs first on the `PATH`, which records what it is asked to run.
+- `node:test`, no dependency. The preview, the worktrees and the configuration are tested on real git repositories in a temporary folder (with a bare repository as origin); status and merge end to end with a `gh` of the specs first on the `PATH` ([scripts/lib/fakegh.ts](scripts/lib/fakegh.ts)): it answers the REST API from a model of a repository and records every call, and, as a cloud session, refuses the GraphQL API and gh's porcelain with the message of that session, so every case runs in both readings.
 - Only erasable TypeScript (Node strips the types): no `enum`, no `namespace`, imports with their `.ts` extension and `import type` for types. [tsconfig.json](tsconfig.json) serves the editor and a type check (`tsc -p .` with `@types/node`).
 - The files of the workflow are English and ASCII. Every answer of a script is Markdown tables (the map adds its diagram), and its header says where each answer comes from.
 - The map of `/v2:work-map` is specified on its parts (the checks of the JSON, the marks and styles, the Mermaid it writes, the comparison with a plan, the relations of a glossary map, the map hidden in a body and read back); how Mermaid draws it is checked by opening its page.
@@ -223,7 +223,7 @@ hooks/            hooks.json, the start hook, and session-start.md, what it tell
 principles/       the principles, one file each, by section of the site
 docs/             the formats of the object model, the taxonomy register and the decisions log, the design system and its tools, the rendered checks, reading notes, the pilot audit
 scripts/          one script per job of the workflow, and its spec beside it; plugin.spec.ts, the plugin itself
-scripts/lib/      what the scripts share: git and gh, the configuration, the epic, the worktrees
+scripts/lib/      what the scripts share: git and gh (GitHub's REST API), the configuration, the epic, the worktrees, the fake gh of the specs
 examples/         the .claude/v2.json of real projects; the scene of a LinkedIn video
 evals/            the cases of `claude plugin eval`, one folder each with its fixture; the results
 schema/           the JSON Schema of .claude/v2.json

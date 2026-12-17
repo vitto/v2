@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { DEFAULTS, validate } from './lib/config.ts';
+import { fakeGh, type World } from './lib/fakegh.ts';
 import { epic, part, pr } from './lib/fixtures.ts';
+import { tempDir } from './lib/testing.ts';
 import { landingOf, prState, renderOverview } from './status.ts';
 
 const repo = { owner: 'vitto', name: 'home' };
@@ -91,7 +95,7 @@ describe('renderOverview', () => {
     assert.match(text, /^\| `home-wt-13` \| `13-part` \| 2 files \| 1 commit \| \[15\]\(https:\/\/x\/15\) \|$/m);
     assert.match(text, /^\| `home-wt-12-preview` \| `12-preview` \| - \| the local preview, never pushed \| - \|$/m);
     assert.doesNotMatch(text, /^\| \[#/m, 'a number in a first column is a bare number');
-    assert.match(text, /- \[#14\]\(https:\/\/x\/14\) is ready to merge into `main`: it waits for your ok \("ok #14", then `gh pr merge 14 --merge`\)\./);
+    assert.match(text, /- \[#14\]\(https:\/\/x\/14\) is ready to merge into `main`: it waits for your ok \("ok #14", then `gh api -X PUT repos\/<owner>\/<repo>\/pulls\/14\/merge -f merge_method=merge -f sha=<head>`\)\./);
     assert.match(text, /- `home-wt-13` holds work GitHub has not seen: 2 uncommitted files, 1 commit no remote branch holds\./);
     assert.doesNotMatch(text, /home-wt-12-preview` holds/, 'the preview is local by design');
   });
@@ -137,5 +141,121 @@ describe('renderOverview', () => {
     assert.match(text, /sub-issue of the epic\.\n\n---\n\n### \[30\]/);
     assert.equal(text.match(/^---$/gm)?.length, 5, 'after the legends, between the epics, before the issues, the pull requests and the next action');
     assert.doesNotMatch(text, /---\s*$/, 'the answer ends with the next action');
+  });
+});
+
+/*
+  status.ts end to end, with the fake gh of scripts/lib/fakegh.ts: the same repository read on a
+  computer and in a Claude Code cloud session, which refuses the GraphQL API and gh's porcelain
+  (#96). Where every branch is named after its issue (GOVERNANCE.md rule 3) the two answer the
+  same, the cloud one with a line saying the links could not be read.
+*/
+const STATUS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'status.ts');
+const temp = tempDir('status');
+const world = fakeGh(temp);
+const green = [{ status: 'completed', conclusion: 'success' }];
+
+const REPOSITORY: World = {
+  repo: 'o/r',
+  default_branch: 'main',
+  allow_merge_commit: true,
+  issues: {
+    10: { title: 'epic: the work', sub: [11, 12, 13] },
+    11: { title: 'part a', mentions: [21], parent: 10 },
+    12: { title: 'part b', mentions: [22], blockedBy: [11], parent: 10 },
+    13: { title: 'part c', parent: 10 },
+    30: { title: 'a fix', mentions: [31], labels: ['bug'] },
+    40: { title: 'later' },
+  },
+  pulls: {
+    21: { head: '11-a', base: '10-epic', state: 'closed', merged_at: '2026-11-02T00:00:00Z', body: 'Closes #11' },
+    22: { head: '12-b', base: '10-epic', body: 'Closes #12', checks: green, files: ['a.ts'] },
+    23: { head: '10-epic', base: 'main', checks: green, title: 'epic: the work' },
+    31: { head: '30-fix', base: 'main', body: 'Closes #30', checks: green },
+  },
+  branches: ['main', '10-epic', '11-a', '12-b', '30-fix'],
+  linked: { 10: ['10-epic'], 11: ['11-a'], 12: ['12-b'], 30: ['30-fix'] },
+  compare: { 'main...10-epic': { ahead_by: 3, behind_by: 1 } },
+};
+
+const NOTE =
+  /^- The branches linked to the issues \(their Development section\) could not be read: GitHub's GraphQL API is refused in this session .*`<issue>-<slug>` \(GOVERNANCE\.md rule 3\)\.\n\n/;
+
+const both = (args: string[], over: Partial<World> = {}) => {
+  const computer = world({ ...REPOSITORY, ...over });
+  const cloud = world({ ...REPOSITORY, ...over, cloud: true });
+  const here = computer.run(STATUS, [...args, '--repo=o/r']);
+  const there = cloud.run(STATUS, [...args, '--repo=o/r']);
+  return { here, there, computer, cloud };
+};
+
+/** The calls of gh that are not the REST API: GraphQL, and the porcelain built on it. */
+const notRest = (calls: string[][]) => calls.filter((c) => c[0] !== 'api' || c[1] === 'graphql');
+
+describe('status.ts with a fake gh, on a computer and in a cloud session', () => {
+  for (const [what, args] of [
+    ['an epic', ['10']],
+    ['a part of an epic', ['12']],
+    ['a pull request', ['31']],
+    ['an issue outside an epic', ['40']],
+    ['the branch of an epic', ['10-epic']],
+    ['the repository', []],
+  ] as const) {
+    it(`answers the same for ${what}, the cloud saying the links could not be read`, () => {
+      const { here, there, computer, cloud } = both([...args]);
+      assert.equal(here.status, 0, here.err);
+      assert.equal(there.status, 0, there.err);
+      assert.doesNotMatch(here.out, /could not be read/);
+      assert.match(there.out, NOTE);
+      assert.equal(there.out.replace(NOTE, ''), here.out);
+      // the computer asks the GraphQL API for the links only; the cloud is refused it, and asks nothing else of it
+      assert.ok(notRest(computer.calls()).every((c) => c[1] === 'graphql' && c.some((a) => a.includes('linkedBranches'))));
+      assert.ok(notRest(cloud.calls()).every((c) => c[1] === 'graphql'));
+    });
+  }
+
+  it('reads an epic from the REST API: its parts in order, their pull requests, checks, dependencies and distance', () => {
+    const { here } = both(['10']);
+    assert.match(here.out, /^Branch: `10-epic`, 1 commits behind `main`\.$/m);
+    assert.match(here.out, /^\| \[11\]\(https:\/\/github\.com\/o\/r\/issues\/11\) \| \? \| part a<br>`11-a` \| \u2705 \|$/mu);
+    assert.match(here.out, /^\| \[12\]\(https:\/\/github\.com\/o\/r\/issues\/12\) \| \? \| part b<br>`12-b` \| \u26a0\ufe0f \|$/mu);
+    assert.match(here.out, /^\| \[13\]\(https:\/\/github\.com\/o\/r\/issues\/13\) \| \? \| part c \| \u23f3 \|$/mu);
+    assert.match(here.out, /^\| \[22\]\(https:\/\/github\.com\/o\/r\/pull\/22\) \| \[12\]\(https:\/\/github\.com\/o\/r\/issues\/12\) \| `10-epic` \| blocked by #11 \|$/m);
+    assert.match(here.out, /^\| \[23\]\(https:\/\/github\.com\/o\/r\/pull\/23\) \| the epic \| `main` \| ready \|$/m);
+  });
+
+  it('reads the checks and the merge queue from the REST API', () => {
+    const { here, there } = both([], {
+      rules: { main: [{ type: 'merge_queue' }] },
+      pulls: {
+        ...REPOSITORY.pulls,
+        23: { ...REPOSITORY.pulls[23], events: [{ event: 'added_to_merge_queue' }] },
+        31: { ...REPOSITORY.pulls[31], checks: [...green, { status: 'in_progress', conclusion: null }] },
+      },
+    });
+    for (const out of [here.out, there.out]) {
+      assert.match(out, /^Default branch: `main`, through its merge queue\.$/m);
+      assert.match(out, /^\| \[23\]\(.* \| `main` \| in the merge queue; ready \|$/m);
+      assert.match(out, /^\| \[31\]\(.* \| `main` \| checks running \|$/m);
+    }
+  });
+
+  it('takes the branch of an issue by its name where the link cannot be read, and only then', () => {
+    // a branch linked to #40 that is not named after it: the link finds it, the name cannot
+    const { here, there } = both(['40'], {
+      branches: [...REPOSITORY.branches, 'later-work', '40-draft'],
+      linked: { ...REPOSITORY.linked, 40: ['later-work'] },
+    });
+    assert.match(here.out, /^Branch: `later-work`\.$/m);
+    assert.match(there.out, NOTE);
+    assert.match(there.out, /^Branch: `40-draft`\.$/m);
+  });
+
+  it('never asks for gh repo view, gh pr view or gh run list: the cloud session refuses them', () => {
+    const { cloud } = both(['31']);
+    assert.deepEqual(
+      cloud.calls().filter((c) => c[0] !== 'api'),
+      [],
+    );
   });
 });

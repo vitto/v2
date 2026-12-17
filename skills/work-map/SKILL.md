@@ -22,10 +22,12 @@ Before each step, say in one line what it does.
 ## 1. Planned or done
 
 - **planned**: the work is still to do. The facts come from the plan of this conversation, the
-  issue (`gh issue view <n> --json title,body`), or the parts of an epic
+  issue (`gh api repos/<owner>/<repo>/issues/<n> --jq '{title, body}'`), or the parts of an epic
   (`node ${CLAUDE_PLUGIN_ROOT}/scripts/status.ts <epic>` lists them).
-- **done**: the work exists. The facts come from its diff: a pull request (`gh pr view <n> --json
-  title,body,baseRefName,headRefName,closingIssuesReferences`, then `gh pr diff <n>`), a branch
+- **done**: the work exists. The facts come from its diff: a pull request (`gh api
+  repos/<owner>/<repo>/pulls/<n> --jq '{title, body, base: .base.ref, head: .head.ref}'`, the
+  issues it closes from the keywords of its body, `Closes #<n>`; then its diff,
+  `gh api repos/<owner>/<repo>/pulls/<n> -H 'Accept: application/vnd.github.diff'`), a branch
   (`git diff --stat <base>...<branch>`, then the diff), a worktree (its folder: `git -C <folder>
   log --oneline origin/<default branch>..HEAD`, then `git -C <folder> diff origin/<default
   branch>...HEAD` and what is uncommitted, `git -C <folder> diff HEAD`), or the current folder (its
@@ -35,8 +37,9 @@ Before each step, say in one line what it does.
   "Glossary mode" below; steps 2 to 4 do not apply to it.
 - Without the word: done when there is work (a diff, a branch ahead), planned otherwise. With
   nothing given: the work of this conversation.
-- **The plan of a done map**: the map in the body of the issue the work closes (`gh issue view <n>
-  --json body -q .body > plan.md`), else the planned map shown earlier in this conversation. When
+- **The plan of a done map**: the map in the body of the issue the work closes (`gh api
+  repos/<owner>/<repo>/issues/<n> --jq .body > plan.md`), else the planned map shown earlier in
+  this conversation. When
   there is one, compare with it (`--plan`), and give the same thing the same id it has there.
 
 ## 2. The things
@@ -102,13 +105,18 @@ reviewers see it, and a later `/v2:work-map done` finds the plan by itself. It c
 read, so ask first, naming the issue or the pull request, and do it only on the person's yes:
 
 ```bash
-gh issue view <n> --json body -q .body > body.md
+gh api repos/<owner>/<repo>/issues/<n> --jq .body > body.md
 node ${CLAUDE_PLUGIN_ROOT}/scripts/map.ts <map.json> --into=body.md
-gh issue edit <n> --body-file body.md
+gh api -X PATCH repos/<owner>/<repo>/issues/<n> -F body=@body.md
 ```
 
-For a pull request, `gh pr view` and `gh pr edit`. `--into` replaces the map the body holds, or
-adds it at the end, and leaves the rest of the body as it is.
+For a pull request, the same with `pulls/<n>` in place of `issues/<n>`. `--into` replaces the map
+the body holds, or adds it at the end, and leaves the rest of the body as it is.
+
+Every GitHub call of this skill is GitHub's REST API (`gh api`), which answers on a computer and in
+a Claude Code cloud session alike: `gh issue view`, `gh pr view`, `gh pr diff` and
+`gh issue edit` go through its GraphQL API, which a cloud session refuses (HTTP 403, v2#96).
+`<owner>/<repo>`: the repository of the folder (`git remote get-url origin`).
 
 The map only describes the work: it never changes code, opens an issue or decides a merge
 (`${CLAUDE_PLUGIN_ROOT}/GOVERNANCE.md`, rule 1).

@@ -77,7 +77,7 @@ the table of the open pull requests, the rules between the blocks, the next acti
 - **The name of the epic**: after the dot of the heading, a short name instead of the title (no
   `epic:` prefix, no list of the parts).
 - **What the epic is for**: under the heading, before the branch, two to four sentences or a short
-  list, from the body of the epic (`gh issue view <epic> --json body`): why the work exists, what
+  list, from the body of the epic (`gh api repos/<owner>/<repo>/issues/<epic> --jq .body`): why the work exists, what
   it is made of, when it is done, and what it waits for or what waits for it.
 - **Details**: each title of the column rewritten as one phrase of at most 55 characters saying
   what is crucial in that part, so the column stays narrow and every row reads at a glance. When
@@ -125,7 +125,7 @@ grouped as epics are, and what belongs to no epic is grouped too, "like an epic 
 things".
 
 - **Each epic**: the same four things as in its report (section 2), the name, what it is for
-  (`gh issue view <epic> --json body`, one call per epic), the details and the domain of each
+  (`gh api repos/<owner>/<repo>/issues/<epic> --jq .body`, one call per epic), the details and the domain of each
   row. The block lists only what is not merged yet; the merged parts are in its count, which
   stays as printed.
 - **The open issues outside an epic**: split the table into groups by subject, each written as
@@ -184,8 +184,9 @@ with what the work does, and that its map follow it. Yours:
   exactly what the work does, in plain words: what changes, and for whom (a person on a screen,
   a product that installs it, whoever maintains it). No reference to the code (no file,
   function, token, class, tag or command), no issue or pull request number, no branch: what it
-  does, not where. Read, in this order: the issue (`gh issue view <n> --json title,body`), its
-  pull request (`gh pr view <n> --json title,body`), then the work itself, which wins when they
+  does, not where. Read, in this order: the issue (`gh api repos/<owner>/<repo>/issues/<n> --jq
+  '{title, body}'`), its pull request (`gh api repos/<owner>/<repo>/pulls/<n> --jq '{title,
+  body}'`), then the work itself, which wins when they
   disagree: its commits (`git log --oneline origin/<base>..<branch>`) and its diff
   (`git diff --stat origin/<base>...<branch>`, then the diff); for a worktree, also what is
   uncommitted (`git -C <folder> status --short`, `git -C <folder> diff HEAD`). When the work does

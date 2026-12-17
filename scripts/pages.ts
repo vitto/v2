@@ -11,8 +11,8 @@
 
   - what changed: `git diff --name-status --no-renames <base>...<head>`, the changes of head since
     it left base (a page whose file was deleted is said so);
-    base: the default branch of origin (`refs/remotes/origin/HEAD`, else the default branch gh
-    reads, as `origin/<name>`), head: HEAD;
+    base: the default branch of origin (`refs/remotes/origin/HEAD`, else the default branch of the
+    repository from GitHub's REST API, as `origin/<name>`), head: HEAD;
   - what each change says: the subjects of the commits of head that touch it, merges left out,
     and those `ignoreCommits` of .claude/v2.json matches (by default `chore(release)`, which only
     writes versions and changelogs);
@@ -39,7 +39,7 @@ import { isMain, parseArgs } from './lib/args.ts';
 import { configNotice, loadConfig, type Config, type PageRule, type Server } from './lib/config.ts';
 import { fill, matchAny } from './lib/glob.ts';
 import { capped, cell, plural, table } from './lib/markdown.ts';
-import { gh, git, rootOf } from './lib/run.ts';
+import { gh, git, repoOf, rootOf } from './lib/run.ts';
 
 export interface StoryEntry {
   id: string;
@@ -314,7 +314,9 @@ const defaultBase = (cwd: string): string | null => {
   const symbolic = git(cwd, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], true);
   if (symbolic) return symbolic;
   try {
-    return `origin/${gh(['repo', 'view', '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name'], cwd)}`;
+    // GitHub's REST API: `gh repo view` asks the GraphQL API, which a cloud session refuses (#96)
+    const repo = repoOf(undefined, cwd);
+    return `origin/${gh(['api', `repos/${repo.owner}/${repo.name}`, '--jq', '.default_branch'], cwd)}`;
   } catch {
     return null;
   }

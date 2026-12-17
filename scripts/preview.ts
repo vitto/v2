@@ -12,8 +12,9 @@
 
   Where each answer comes from:
 
-  - the epic, its branch, its parts and their order: scripts/lib/github.ts (`readEpic`) and
-    scripts/lib/epic.ts (`rowsOf`);
+  - the epic, its branch, its parts and their order: scripts/lib/github.ts (`readEpic`, GitHub's
+    REST API, a computer and a cloud session alike; what it could not read is said above the
+    table) and scripts/lib/epic.ts (`rowsOf`);
   - the branch of a part: the head branch of its open pull request into the branch of the epic,
     else a branch linked to it, else a local branch named `<part>-...` (rule 3); the open pull
     requests into the branch of the epic that belong to no part are merged too, as the work of
@@ -40,7 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { isMain, parseArgs } from './lib/args.ts';
 import { configNotice, loadConfig, type Config } from './lib/config.ts';
 import { rowsOf, type Epic, type Part, type PullRequest } from './lib/epic.ts';
-import { readEpic } from './lib/github.ts';
+import { githubNotice, readEpic } from './lib/github.ts';
 import { fill } from './lib/glob.ts';
 import { cell, link, plural, short, table } from './lib/markdown.ts';
 import { git, repoOf } from './lib/run.ts';
@@ -301,14 +302,14 @@ export const renderPreview = (preview: Preview, config: Config): string => {
 };
 
 /** Reads the epic, rebuilds its preview and describes it. */
-export const previewEpic = (
+export const previewEpic = async (
   number: number,
   config: Config,
   options: { branch?: string; dir?: string; repo?: string } = {},
-): Preview => {
+): Promise<Preview> => {
   const cwd = process.cwd();
   git(cwd, ['fetch', '--quiet', 'origin']);
-  const { epic } = readEpic(repoOf(options.repo, cwd), number, options.branch);
+  const { epic } = await readEpic(repoOf(options.repo, cwd), number, options.branch);
   const { main, byBranch: worktreeOf } = byBranch(cwd);
   const branch = `${number}-preview`;
   const dir = options.dir ? path.resolve(options.dir) : previewDir(config.preview.dir, main, number);
@@ -351,7 +352,7 @@ export const previewEpic = (
   return { epic, dir, branch, base, ...result, installDue: installDue(dir) };
 };
 
-const main = () => {
+const main = async () => {
   const args = parseArgs(process.argv.slice(2));
   const number = args.number('epic');
   if (!number) {
@@ -362,21 +363,17 @@ const main = () => {
     return;
   }
   const read = loadConfig(process.cwd(), args.value('config'));
-  const preview = previewEpic(number, read.config, {
+  const preview = await previewEpic(number, read.config, {
     branch: args.value('branch'),
     dir: args.value('dir'),
     repo: args.value('repo'),
   });
-  console.info([...configNotice(read), renderPreview(preview, read.config)].join('\n'));
+  console.info([...configNotice(read), ...githubNotice(), renderPreview(preview, read.config)].join('\n'));
   if (preview.blocked.length) process.exitCode = 1;
 };
 
-if (isMain(import.meta.url)) {
-  try {
-    main();
-  } catch (error) {
-    const err = error as Error & { stderr?: string };
-    console.error((err.stderr || err.message).trim());
+if (isMain(import.meta.url))
+  main().catch((error: Error & { stderr?: string }) => {
+    console.error((error.stderr || error.message).trim());
     process.exitCode = 1;
-  }
-}
+  });

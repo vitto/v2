@@ -23,8 +23,11 @@
 
   Where each answer comes from:
 
-  - GitHub: scripts/lib/github.ts, through `gh`, as the person running it sees it; the
-    repository is `--repo`, else the one gh reads from the remotes of the current folder;
+  - GitHub: scripts/lib/github.ts, through `gh` and GitHub's REST API, as the person running it
+    sees it, on a computer and in a Claude Code cloud session alike (#96); what it could not read
+    (the branches linked to an issue, where the GraphQL API is refused) is said in a line above
+    the report; the repository is `--repo`, else the one the git remotes of the current folder
+    name (as gh picks one);
   - the local worktrees (the overview and one piece of work): scripts/lib/worktrees.ts, git in the
     current folder; how far a piece of work is behind: `git rev-list --count <tip>..origin/<default
     branch>`, as of the last fetch;
@@ -55,6 +58,7 @@ import {
   type PullRequest,
 } from './lib/epic.ts';
 import {
+  githubNotice,
   hasMergeQueue,
   readBranch,
   readDefaultBranch,
@@ -168,7 +172,7 @@ export const renderOverview = (
     if (!pr.isInMergeQueue && !holds(pr, [], pr.baseRefName).length) {
       const method = pr.baseRefName === overview.defaultBranch ? landing.method : 'merge';
       next.push(
-        `${link(pr.number, pr.url)} is ready to merge into \`${pr.baseRefName}\`: it waits for your ok ("ok #${pr.number}", then \`${mergeCommand(pr.number, method)}\`).`,
+        `${link(pr.number, pr.url)} is ready to merge into \`${pr.baseRefName}\`: it waits for your ok ("ok #${pr.number}", then \`${mergeCommand(pr, method)}\`).`,
       );
     }
   for (const w of worktrees) {
@@ -210,14 +214,14 @@ const behindOf = (cwd: string, worktree: LocalWorktree | null, branch: string | 
 };
 
 /** One piece of work from its issue (scripts/lib/single.ts says how the rest follows from it). */
-const fromIssue = (
+const fromIssue = async (
   repo: Repo,
   cwd: string,
   local: LocalWorktree[],
   found: { issue: Part; parent: { number: number; state: 'OPEN' | 'CLOSED' } | null },
   defaultBranch: string,
   given: { target: Piece['target']; branch?: string; worktree?: LocalWorktree; pulls?: PullRequest[] },
-): Piece => {
+): Promise<Piece> => {
   const { issue, parent } = found;
   let pulls = pullsOf(issue, [...issue.mentions, ...(given.pulls ?? [])]);
   let progress = issueProgress(issue, pulls);
@@ -225,7 +229,7 @@ const fromIssue = (
   let epic: Piece['epic'] = null;
   if (parent?.state === 'OPEN') {
     // a part: its state and its pull requests as the report of its epic has them
-    const whole = readEpic(repo, parent.number).epic;
+    const whole = (await readEpic(repo, parent.number)).epic;
     const rows = rowsOf(whole);
     const item = itemsOf(whole, rows).find((one) => one.number === issue.number);
     const ofPart = rows
@@ -255,20 +259,20 @@ const fromIssue = (
 };
 
 /** A branch: its issue when it has one, else the branch alone; null when no such branch exists. */
-const fromBranch = (
+const fromBranch = async (
   repo: Repo,
   cwd: string,
   local: LocalWorktree[],
   branch: string,
   given: { target: Piece['target']; worktree?: LocalWorktree },
-): Resolved | null => {
-  const read = readBranch(repo, branch);
+): Promise<Resolved | null> => {
+  const read = await readBranch(repo, branch);
   const onDisk = exists(cwd, `refs/heads/${branch}`) || exists(cwd, `refs/remotes/origin/${branch}`);
   if (!read.exists && !onDisk && !given.worktree) return null;
   let epic: Piece['epic'] = null;
   for (const n of [issueOfBranch(branch), ...read.pulls.map(issueOfPull)]) {
     if (!n) continue;
-    const { item, defaultBranch } = readItem(repo, n);
+    const { item, defaultBranch } = await readItem(repo, n);
     if (item.kind === 'epic') {
       // the branch of the epic is the epic; another branch named after it is the epic's own work
       if (item.branches.includes(branch)) return { kind: 'epic', number: n, branch };
@@ -283,7 +287,7 @@ const fromBranch = (
     if (item.kind === 'issue')
       return {
         kind: 'piece',
-        piece: fromIssue(repo, cwd, local, item, defaultBranch, { ...given, branch, pulls: read.pulls }),
+        piece: await fromIssue(repo, cwd, local, item, defaultBranch, { ...given, branch, pulls: read.pulls }),
       };
   }
   const worktree = given.worktree ?? worktreeOf(local, branch, null);
@@ -306,14 +310,17 @@ const fromBranch = (
 };
 
 /** A worktree: as its branch; a detached one through the issue its folder is named after. */
-const fromWorktree = (repo: Repo, cwd: string, local: LocalWorktree[], w: LocalWorktree): Resolved => {
+const fromWorktree = async (repo: Repo, cwd: string, local: LocalWorktree[], w: LocalWorktree): Promise<Resolved> => {
   const target: Piece['target'] = { kind: 'worktree', name: path.basename(w.dir) };
-  if (w.branch) return fromBranch(repo, cwd, local, w.branch, { target, worktree: w }) as Resolved;
+  if (w.branch) return (await fromBranch(repo, cwd, local, w.branch, { target, worktree: w })) as Resolved;
   const n = issueOfFolder(w.dir);
-  const read = n ? readItem(repo, n) : null;
+  const read = n ? await readItem(repo, n) : null;
   if (read?.item.kind === 'issue')
-    return { kind: 'piece', piece: fromIssue(repo, cwd, local, read.item, read.defaultBranch, { target, worktree: w }) };
-  const defaultBranch = read?.defaultBranch ?? readDefaultBranch(repo);
+    return {
+      kind: 'piece',
+      piece: await fromIssue(repo, cwd, local, read.item, read.defaultBranch, { target, worktree: w }),
+    };
+  const defaultBranch = read?.defaultBranch ?? (await readDefaultBranch(repo));
   return {
     kind: 'piece',
     piece: {
@@ -332,21 +339,28 @@ const fromWorktree = (repo: Repo, cwd: string, local: LocalWorktree[], w: LocalW
 };
 
 /** A number: an epic, an issue or a pull request. */
-const fromNumber = (repo: Repo, cwd: string, local: LocalWorktree[], n: number): Resolved => {
-  const { item, defaultBranch } = readItem(repo, n);
+const fromNumber = async (repo: Repo, cwd: string, local: LocalWorktree[], n: number): Promise<Resolved> => {
+  const { item, defaultBranch } = await readItem(repo, n);
   if (item.kind === 'epic') return { kind: 'epic', number: n };
   if (item.kind === 'issue')
-    return { kind: 'piece', piece: fromIssue(repo, cwd, local, item, defaultBranch, { target: { kind: 'issue', name: String(n) } }) };
+    return {
+      kind: 'piece',
+      piece: await fromIssue(repo, cwd, local, item, defaultBranch, { target: { kind: 'issue', name: String(n) } }),
+    };
   if (item.kind === 'pull') {
     const target: Piece['target'] = { kind: 'pull', name: String(n) };
     const issue = issueOfPull(item.pr);
-    const read = issue ? readItem(repo, issue) : null;
+    const read = issue ? await readItem(repo, issue) : null;
     if (read?.item.kind === 'issue')
       return {
         kind: 'piece',
-        piece: fromIssue(repo, cwd, local, read.item, defaultBranch, { target, branch: item.pr.headRefName, pulls: [item.pr] }),
+        piece: await fromIssue(repo, cwd, local, read.item, defaultBranch, {
+          target,
+          branch: item.pr.headRefName,
+          pulls: [item.pr],
+        }),
       };
-    const branch = fromBranch(repo, cwd, local, item.pr.headRefName, { target });
+    const branch = await fromBranch(repo, cwd, local, item.pr.headRefName, { target });
     if (branch) return branch;
     return {
       kind: 'piece',
@@ -367,7 +381,7 @@ const fromNumber = (repo: Repo, cwd: string, local: LocalWorktree[], n: number):
   throw new Error(`#${n} is neither an issue nor a pull request of ${repo.owner}/${repo.name}`);
 };
 
-const main = () => {
+const main = async () => {
   const args = parseArgs(process.argv.slice(2));
   const cwd = process.cwd();
   const config = loadConfig(cwd, args.value('config'));
@@ -376,30 +390,34 @@ const main = () => {
   const notice = configNotice(config);
   // the worktrees only when the folder is a checkout of that repository
   const local = args.value('repo') && !sameRepo(cwd, repo) ? [] : localWorktrees(cwd);
-  const epicReport = (n: number, branch?: string) => {
-    const { epic, mergeQueue } = readEpic(repo, n, args.value('branch') ?? branch);
-    console.info([...notice, report(epic, landingOf(config.config, mergeQueue))].join('\n'));
+  const epicReport = async (n: number, branch?: string) => {
+    const { epic, mergeQueue } = await readEpic(repo, n, args.value('branch') ?? branch);
+    console.info([...notice, ...githubNotice(), report(epic, landingOf(config.config, mergeQueue))].join('\n'));
   };
-  const show = (resolved: Resolved) => {
+  const show = async (resolved: Resolved) => {
     if (resolved.kind === 'epic') return epicReport(resolved.number, resolved.branch);
-    const landing = landingOf(config.config, hasMergeQueue(repo, resolved.piece.defaultBranch));
-    console.info([...notice, renderPiece(resolved.piece, landing)].join('\n'));
+    const landing = landingOf(config.config, await hasMergeQueue(repo, resolved.piece.defaultBranch));
+    console.info([...notice, ...githubNotice(), renderPiece(resolved.piece, landing)].join('\n'));
   };
-  if (number) return show(fromNumber(repo, cwd, local, number));
+  if (number) return show(await fromNumber(repo, cwd, local, number));
   const words = args.words;
   if (words) {
     const w = local.find((one) => path.basename(one.dir) === words || one.dir === path.resolve(cwd, words));
     const resolved = w
-      ? fromWorktree(repo, cwd, local, w)
+      ? await fromWorktree(repo, cwd, local, w)
       : /\s/.test(words)
         ? null
-        : fromBranch(repo, cwd, local, words, { target: { kind: 'branch', name: words } });
+        : await fromBranch(repo, cwd, local, words, { target: { kind: 'branch', name: words } });
     if (resolved) return show(resolved);
     notice.push(`No worktree or branch is named \`${words}\`: the overview follows, for the subject.`, '');
   }
-  const overview = readOverview(repo);
+  const overview = await readOverview(repo);
   console.info(
-    [...notice, renderOverview(repo, overview, landingOf(config.config, overview.mergeQueue), local)].join('\n'),
+    [
+      ...notice,
+      ...githubNotice(),
+      renderOverview(repo, overview, landingOf(config.config, overview.mergeQueue), local),
+    ].join('\n'),
   );
 };
 
@@ -413,12 +431,8 @@ const sameRepo = (cwd: string, repo: Repo): boolean => {
   }
 };
 
-if (isMain(import.meta.url)) {
-  try {
-    main();
-  } catch (error) {
-    const err = error as Error & { stderr?: string };
-    console.error((err.stderr || err.message).trim());
+if (isMain(import.meta.url))
+  main().catch((error: Error & { stderr?: string }) => {
+    console.error((error.stderr || error.message).trim());
     process.exitCode = 1;
-  }
-}
+  });
