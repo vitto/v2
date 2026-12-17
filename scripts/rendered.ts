@@ -293,6 +293,28 @@ const number = (args: Args, name: string, fallback: number): number => {
   return n;
 };
 
+/**
+ * Deletes the profile of the Chrome that measured, once it has exited. Its helper processes
+ * (renderer, GPU, network) may still write into it for a while after the browser exits, and the
+ * deletion then fails with ENOTEMPTY (#98): it retries for about five seconds (node waits a little
+ * longer before each retry), and a folder still there is said on stderr and left in the temporary
+ * folder, never thrown: the deletion runs in the `finally` of the measures, and its error would
+ * replace them. Starting Chrome in a process group of its own to kill its helpers with it would
+ * leave a Chrome running after a Ctrl+C, which reaches only the group of the terminal.
+ */
+export const removeProfile = (
+  profile: string,
+  remove: typeof rmSync = rmSync,
+): boolean => {
+  try {
+    remove(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    return true;
+  } catch (error) {
+    process.stderr.write(`rendered: the Chrome profile is left in ${profile}: ${(error as Error).message}\n`);
+    return false;
+  }
+};
+
 /** Opens the page in each width and theme, measures it and shoots it. */
 export const check = async (options: {
   url: string;
@@ -377,7 +399,7 @@ export const check = async (options: {
     const exited = new Promise((resolve) => child.once('exit', resolve));
     child.kill();
     await Promise.race([exited, sleep(3000)]);
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeProfile(profile);
   }
   return runs;
 };
