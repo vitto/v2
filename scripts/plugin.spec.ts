@@ -7,6 +7,7 @@
   would be a download of hundreds of MB on every run.
 */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -120,12 +121,48 @@ describe('the skills', () => {
     assert.match(skill, /^- \*\*Nothing applied yet\*\*/m, 'skills/decide/SKILL.md: an answer may be applied before the summary');
     assert.match(skill, /^## 5\. The summary, then one yes$/m, 'skills/decide/SKILL.md: no summary with one yes');
     assert.match(skill, /names that pull request alone/, 'skills/decide/SKILL.md: a merge option that may name more than one pull request');
-    assert.match(skill, /^When a decision waits for me, apply the v2 `decide` skill/m, 'skills/decide/SKILL.md: no line for the global instructions');
+    assert.match(skill, /^When a decision waits for me, apply the v2 `decide` skill/m, 'skills/decide/SKILL.md: no line for the start hook');
     const governance = readFileSync(path.join(root, 'GOVERNANCE.md'), 'utf8');
     assert.match(governance, /`\/v2:decide`, is their approval of that merge/, 'GOVERNANCE.md rule 1 does not take the option of /v2:decide');
     const merge = readFileSync(path.join(root, 'skills', 'work', 'merge.md'), 'utf8');
     assert.match(merge, /the queue of `\/v2:decide` naming it alone/, 'skills/work/merge.md does not take the option of /v2:decide');
   });
+});
+
+// #94: the line that calls decide and agent-route was offered once per machine, for the person's
+// global instructions, and lost on every cloud session, whose machine is new each time; the start
+// hook of the plugin says it in every session, the same line the skill shows, and no skill offers it
+describe('the start hook', () => {
+  const hooks = JSON.parse(readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
+  const start = hooks.hooks?.SessionStart;
+
+  it('runs on every start: no matcher, so a resume, a /clear and a compaction get it too', () => {
+    assert.ok(Array.isArray(start) && start.length === 1, 'hooks/hooks.json: no SessionStart hook, or more than one');
+    assert.equal(start[0].matcher, undefined, 'hooks/hooks.json: a matcher leaves some starts without the lines');
+    assert.equal(start[0].hooks?.length, 1, 'hooks/hooks.json: the SessionStart hook runs more than one command');
+    assert.equal(start[0].hooks[0].type, 'command');
+  });
+
+  const said = (): string =>
+    execFileSync('sh', ['-c', start[0].hooks[0].command], {
+      encoding: 'utf8',
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root },
+    });
+
+  for (const [skill, step] of [
+    ['decide', '7'],
+    ['agent-route', '6'],
+  ]) {
+    it(`says the line of ${skill}, as its step ${step} writes it, which offers nothing`, () => {
+      const text = readFileSync(path.join(root, 'skills', skill, 'SKILL.md'), 'utf8');
+      const section = text.split(new RegExp(`^## ${step}\\. Every session$`, 'm'))[1]?.split(/^## /m)[0];
+      assert.ok(section, `skills/${skill}/SKILL.md: no step ${step}, "Every session"`);
+      const line = /```markdown\n(.+)\n```/.exec(section)?.[1];
+      assert.ok(line, `skills/${skill}/SKILL.md, step ${step}: no line in a markdown block`);
+      assert.ok(said().split('\n').includes(`- ${line}`), `hooks/session-start.md does not say the line of ${skill}`);
+      assert.doesNotMatch(text, /Once per machine|the offer is the last decision|offer to add this one/, `skills/${skill}/SKILL.md still offers the line`);
+    });
+  }
 });
 
 describe('the manifests', () => {

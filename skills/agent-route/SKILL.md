@@ -167,21 +167,26 @@ on another model and how each is billed; propose its row to the person and add i
 their yes. Until then, weigh the work as in step 2 and say in one line which model and effort it
 needs.
 
-## 6. Once per machine
+## 6. Every session
 
 The skill acts when it is called or when its description matches the work. For it to weigh every
-piece of work, the global instructions of the host need one line that calls it. The first time it
-runs in a conversation, look for that line: Claude Code reads `~/.claude/CLAUDE.md`, a host that
-reads AGENTS.md its global AGENTS.md. When no line names `agent-route`, offer to add this one; a
-line that still names the old `route` skill is replaced with it, on the same yes:
+piece of work, the start hook of the plugin (`hooks/hooks.json`) puts this line in the context of
+every session where v2 is enabled: at its start, on a resume, after a `/clear` and after a
+compaction.
 
 ```markdown
 Before starting a piece of work or handing it to a subagent, apply the v2 `agent-route` skill: it picks the model and the effort the work needs.
 ```
 
-Once the person has said what their plan covers (step 3), offer to add it after that line, in
-their words, so it is not asked again: for example "My plan covers haiku, sonnet and opus; fable
-and any other paid service are billed per use." It is theirs to change when the plan changes.
+Nothing is written on the machine for it, so do not offer the line: the maintainer decided on
+2026-12-17 (#94) that the plugin carries it, after the line asked once per machine was lost on
+every cloud session, whose machine is new each time. A line the person wrote earlier in their
+global instructions (`~/.claude/CLAUDE.md`, or the global AGENTS.md of a host that reads it) says
+the same and can stay; one that still names the old `route` skill is replaced with this one, on
+their yes.
 
-That file is the person's, outside the project: write it only on their yes. Once the lines are
-there, the machine needs nothing more.
+What their plan covers is the person's, and only they know it: once they have said it (step 3),
+offer to add it to their global instructions, in their words, so it is not asked again: for
+example "My plan covers haiku, sonnet and opus; fable and any other paid service are billed per
+use." That file is theirs, outside the project: write it only on their yes, and it is theirs to
+change when the plan changes.
