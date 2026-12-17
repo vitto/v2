@@ -2,7 +2,7 @@
   The command line of a script: `--name=value` options, `--flag` switches, one number (an issue
   or a pull request) and words (a branch, a folder, a subject), in any order.
 */
-import path from 'node:path';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export interface Args {
@@ -42,6 +42,11 @@ export const parseArgs = (argv: string[]): Args => {
   };
 };
 
-/** Whether this module is the script node was started with. */
+/**
+ * Whether this module is the script node was started with. Node resolves the links of the main
+ * module before it loads it, so its URL is the real path; `process.argv[1]` keeps the path as it was
+ * typed, a link in it too (a plugin installed from a folder that is a link: #97), so compare the
+ * real paths. `realpathSync` throws on a missing file, which the script node is running never is.
+ */
 export const isMain = (moduleUrl: string): boolean =>
-  !!process.argv[1] && fileURLToPath(moduleUrl) === path.resolve(process.argv[1]);
+  !!process.argv[1] && fileURLToPath(moduleUrl) === realpathSync(process.argv[1]);
