@@ -10,7 +10,8 @@
         nothing holds it; print what GitHub says after
 
   GOVERNANCE.md rule 1: every merge is a person's decision, given in the conversation by naming
-  the pull request ("ok #1302"); it covers that merge only. The command is always one of
+  the pull request ("ok #1302"), or by choosing the option of /v2:decide that names it alone
+  ("Mergia #1302", passed verbatim as the words); it covers that merge only. The command is always one of
   `gh pr merge <n> --merge --match-head-commit <sha>` (a merge commit) or
   `gh pr merge <n> --match-head-commit <sha>` (the merge queue of the base), so the commit merged
   is the one whose checks were seen green. Never `--auto`, `--admin`, `--squash` or `--rebase`.
