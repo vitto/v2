@@ -6,7 +6,12 @@
     node scripts/delegate.ts setup [--opencode]        the configuration of this machine, once
     node scripts/delegate.ts serve start|stop|status   the server of the model
     node scripts/delegate.ts run <brief.md> [label]    one round on a brief, in the git checkout
-    node scripts/delegate.ts check                     what a round needs, each OK or what to do
+    node scripts/delegate.ts check                     where this machine stands, and the next command
+
+  `check` is what a session reads to know the machine, with no conversation behind it: node, the
+  computer, the harness, the server, the configuration, the model on the disk (complete, still
+  downloading, or missing, and a copy of it elsewhere), and last `next:`, the one command that
+  moves the machine forward, in the order a first setup takes.
 
   The configuration belongs to the machine, not to the project, since the model is on the
   computer: `~/.config/v2/local.json`, or `--config=<file>`, or `V2_LOCAL_CONFIG`. Missing keys
@@ -19,7 +24,18 @@
   needs it and stopped by `serve stop`, which stops only a server this script started.
 */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statfsSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isMain, parseArgs } from './lib/args.ts';
@@ -47,6 +63,8 @@ export interface LocalConfig {
     start: Command | null;
     /** How long a start may take before it is reported as still starting (a first start downloads the model). */
     startupMinutes: number;
+    /** Folders holding a copy of the model's files (an external disk), named by `check` when the cache lacks the model. */
+    copies: string[];
   };
   /** The time limit of one round. */
   timeoutMinutes: number;
@@ -83,6 +101,7 @@ export const DEFAULTS: LocalConfig = {
       ],
     },
     startupMinutes: 10,
+    copies: [],
   },
   timeoutMinutes: 45,
   stateDir: path.join(home, '.cache', 'v2', 'local'),
@@ -91,6 +110,7 @@ export const DEFAULTS: LocalConfig = {
 
 /** The command that installs a program the defaults use, for `setup` and `check`. */
 const INSTALL: Record<string, string> = {
+  node: 'brew install node',
   opencode: 'curl -fsSL https://opencode.ai/install | bash',
   'llama-server': 'brew install llama.cpp',
   ollama: 'brew install ollama',
@@ -416,16 +436,132 @@ export const runRound = async (
 export interface CheckLine {
   level: 'OK' | 'WARN' | 'ERR';
   text: string;
+  /** The command that fixes it, when one does: the first of them is `next`. */
+  fix?: string;
 }
 
-/** What a round needs, each OK, a warning, or an error that blocks it with what to do. */
-export const check = async (config: LocalConfig, cwd: string): Promise<CheckLine[]> => {
+const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
+
+/** The free space of the disk that holds a folder, or null when it cannot be read. */
+const freeBytes = (folder: string): number | null => {
+  try {
+    const stats = statfsSync(folder);
+    return stats.bavail * stats.bsize;
+  } catch {
+    return null;
+  }
+};
+
+/** The model the server loads, read from its start command: from Hugging Face (`-hf <repo>[:<quant>]`) or a file (`-m`). */
+export const modelSource = (config: LocalConfig): { repo: string; quant: string | null } | { file: string } | null => {
+  const args = config.server.start?.args ?? [];
+  const after = (...names: string[]) => {
+    const at = args.findIndex((arg) => names.includes(arg));
+    return at >= 0 ? args[at + 1] : undefined;
+  };
+  const hf = after('-hf', '--hf-repo');
+  if (hf) {
+    const [repo, quant] = hf.split(':');
+    return { repo, quant: quant || null };
+  }
+  const file = after('-m', '--model');
+  return file ? { file } : null;
+};
+
+/** Where llama.cpp keeps what `-hf` downloads: the Hugging Face cache. */
+export const hubCache = (): string =>
+  process.env.HF_HUB_CACHE ??
+  (process.env.HF_HOME ? path.join(process.env.HF_HOME, 'hub') : path.join(home, '.cache', 'huggingface', 'hub'));
+
+export type ModelFiles =
+  | { state: 'complete'; bytes: number; folder: string }
+  | { state: 'downloading'; bytes: number }
+  | { state: 'missing' };
+
+const list = (folder: string, recursive = false): string[] => {
+  try {
+    return (readdirSync(folder, { recursive }) as string[]).map(String);
+  } catch {
+    return [];
+  }
+};
+
+const sizeOf = (file: string): number | null => {
+  try {
+    return statSync(file).size;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The files of a Hugging Face model in its cache: complete (every part of a split model, with the
+ * vision projector when there is one), still downloading (llama.cpp's `.downloadInProgress`, which
+ * a new start resumes), or missing. `quant` picks the build among the repository's, as `-hf` does.
+ */
+export const modelInCache = (repo: string, quant: string | null, cache = hubCache()): ModelFiles => {
+  const root = path.join(cache, `models--${repo.replaceAll('/', '--')}`);
+  const partial = list(path.join(root, 'blobs')).filter((name) => name.endsWith('.downloadInProgress'));
+  if (partial.length)
+    return { state: 'downloading', bytes: partial.reduce((sum, name) => sum + (sizeOf(path.join(root, 'blobs', name)) ?? 0), 0) };
+  const build = quant
+    ? new RegExp(`(^|[^a-z0-9])${quant.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9_]|$)`)
+    : null;
+  for (const snapshot of list(path.join(root, 'snapshots'))) {
+    const folder = path.join(root, 'snapshots', snapshot);
+    const gguf = list(folder, true).filter((name) => name.endsWith('.gguf'));
+    const projector = gguf.filter((name) => path.basename(name).startsWith('mmproj'));
+    const weights = gguf.filter((name) => !projector.includes(name) && (!build || build.test(name.toLowerCase())));
+    if (!weights.length) continue;
+    const parts = weights
+      .map((name) => name.match(/-(\d{5})-of-(\d{5})\.gguf$/))
+      .filter((match): match is RegExpMatchArray => match !== null);
+    if (parts.length && new Set(parts.map((match) => match[1])).size < Number(parts[0][2])) continue;
+    const sizes = [...weights, ...projector].map((name) => sizeOf(path.join(folder, name)));
+    if (sizes.some((size) => size === null)) continue;
+    return { state: 'complete', bytes: sizes.reduce<number>((sum, size) => sum + (size ?? 0), 0), folder };
+  }
+  return { state: 'missing' };
+};
+
+/**
+ * The files of a model in a folder: the first part, the one `-m` takes (llama.cpp finds the other
+ * parts), and the vision projector `--mmproj` takes. Hidden files are left out: on an exFAT disk
+ * macOS writes a `._<name>` beside each file.
+ */
+const modelIn = (folder: string): { first: string; projector: string | null } | null => {
+  const gguf = list(folder)
+    .filter((name) => name.endsWith('.gguf') && !name.startsWith('.'))
+    .sort();
+  const weights = gguf.filter((name) => !name.startsWith('mmproj'));
+  if (!weights.length) return null;
+  const projector = gguf.find((name) => name.startsWith('mmproj'));
+  return { first: path.join(folder, weights[0]), projector: projector ? path.join(folder, projector) : null };
+};
+
+/**
+ * Where this machine stands for a round, in the order a first setup takes: each line OK, a
+ * warning, or an error that blocks a round, with the command that fixes it when one does. Given
+ * the configuration's file, it says whether it is there.
+ */
+export const check = async (config: LocalConfig, cwd: string, file?: string): Promise<CheckLine[]> => {
   const lines: CheckLine[] = [];
-  const say = (level: CheckLine['level'], text: string) => lines.push({ level, text });
+  const say = (level: CheckLine['level'], text: string, fix?: string) => lines.push({ level, text, ...(fix ? { fix } : {}) });
+  const install = (command: string) => INSTALL[command];
+
+  const major = Number(process.versions.node.split('.')[0]);
+  if (major >= 24) say('OK', `node ${process.versions.node}`);
+  else say('ERR', `node ${process.versions.node}: v2 needs 24 or later`, install('node'));
+  const free = freeBytes(home);
+  say(
+    'OK',
+    `machine: ${os.cpus()[0]?.model ?? os.arch()}, ${Math.round(os.totalmem() / 2 ** 30)} GB of memory${free === null ? '' : `, ${gb(free)} free on the disk`}`,
+  );
+
   const harness = config.harness.command;
   const hasHarness = found(harness);
   if (hasHarness) say('OK', `harness: ${harness}`);
-  else say('ERR', `harness ${harness} is not installed${INSTALL[harness] ? `: ${INSTALL[harness]}` : ''}`);
+  else say('ERR', `harness ${harness} is not installed${install(harness) ? `: ${install(harness)}` : ''}`, install(harness));
 
   const models = await ping(config.server.url);
   if (models) {
@@ -436,21 +572,62 @@ export const check = async (config: LocalConfig, cwd: string): Promise<CheckLine
     say('OK', `server down; a round starts it (${config.server.start.command})`);
   } else if (config.server.start) {
     const command = config.server.start.command;
-    say('ERR', `server down, and ${command} is not installed${INSTALL[command] ? `: ${INSTALL[command]}` : ''}`);
+    say('ERR', `server down, and ${command} is not installed${install(command) ? `: ${install(command)}` : ''}`, install(command));
   } else {
     say('ERR', `server down at ${config.server.url}, and nothing starts it: start it, or set server.start`);
+  }
+
+  if (file) {
+    if (existsSync(file)) say('OK', `configuration: ${file}`);
+    else say('WARN', `configuration: ${file} is missing, the defaults apply`, 'node scripts/delegate.ts setup --opencode');
   }
 
   if (hasHarness && config.harness.models) {
     const listed = spawnSync(harness, config.harness.models, { encoding: 'utf8', timeout: 30_000 });
     if (listed.status === 0 && listed.stdout.split('\n').some((line) => line.trim() === config.model))
       say('OK', `${harness} sees ${config.model}`);
-    else say('ERR', `${harness} does not see ${config.model}: node scripts/delegate.ts setup --opencode`);
+    else say('ERR', `${harness} does not see ${config.model}: node scripts/delegate.ts setup --opencode`, 'node scripts/delegate.ts setup --opencode');
   }
+
+  const copies = config.server.copies.map((folder) => ({ folder, model: existsSync(folder) ? modelIn(folder) : null }));
+  const copy = copies.find((each) => each.model)?.model;
+  const source = modelSource(config);
+  const answering = !!models?.includes(config.server.model);
+  if (source && 'repo' in source) {
+    const name = `${source.repo}${source.quant ? `:${source.quant}` : ''}`;
+    const files = modelInCache(source.repo, source.quant);
+    const where = file ?? 'the configuration';
+    const useCopy = copy
+      ? `use the copy: in ${where}, server.start.args "-m", "${copy.first}"${copy.projector ? `, "--mmproj", "${copy.projector}"` : ''} instead of "-hf", "${name}"`
+      : null;
+    const download = 'node scripts/delegate.ts serve start';
+    if (files.state === 'complete') say('OK', `model in the cache: ${name}, ${gb(files.bytes)} (${files.folder})`);
+    else if (answering) say('OK', `model: the server has it loaded; not in ${hubCache()}`);
+    else if (files.state === 'downloading')
+      say('ERR', `model downloading, or stopped halfway: ${gb(files.bytes)} so far of ${name}; serve start resumes it, serve status says when it is up`, download);
+    else
+      say(
+        'ERR',
+        `model not on this machine: ${name}; the first serve start downloads it (tens of GB, hours on a slow line${free === null ? '' : `; ${gb(free)} free`})`,
+        useCopy ?? download,
+      );
+  } else if (source) {
+    if (existsSync(source.file)) say('OK', `model file: ${source.file}`);
+    else say('ERR', `model file ${source.file} is not there${copy ? ' (is its disk connected?)' : ''}`);
+  }
+  for (const each of copies)
+    say('OK', `copy of the model: ${each.folder}${each.model ? '' : existsSync(each.folder) ? ' (no .gguf in it)' : ' (not connected)'}`);
 
   if (git(cwd, ['rev-parse', '--show-toplevel'], true)) say('OK', 'in a git checkout');
   else say('WARN', 'not in a git checkout: a round needs one');
   return lines;
+};
+
+/** The one command that moves the machine forward: the fix of the first line that has one. */
+export const nextStep = (lines: CheckLine[]): string => {
+  const first = lines.find((line) => line.level !== 'OK' && line.fix);
+  if (first) return first.fix!;
+  return lines.some((line) => line.level === 'ERR') ? 'fix the ERR lines above' : 'nothing: a round can start';
 };
 
 /** The provider block opencode needs for the model of the configuration, as `<provider>/<model>`. */
@@ -555,8 +732,9 @@ const main = async (argv = process.argv.slice(2)): Promise<void> => {
     return;
   }
   if (job === 'check') {
-    const lines = await check(config, process.cwd());
+    const lines = await check(config, process.cwd(), file);
     console.info(lines.map((line) => `${line.level.padEnd(4)} ${line.text}`).join('\n'));
+    console.info(`next: ${nextStep(lines)}`);
     if (lines.some((line) => line.level === 'ERR')) process.exitCode = 1;
     return;
   }

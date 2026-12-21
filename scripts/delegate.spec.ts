@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -8,6 +8,9 @@ import {
   DEFAULTS,
   addToOpencode,
   check,
+  modelInCache,
+  modelSource,
+  nextStep,
   opencodeProvider,
   parseConfig,
   ping,
@@ -79,6 +82,7 @@ const configWith = async (mode: string, over: Partial<LocalConfig> = {}): Promis
       model: 'qwen4-q6',
       start: { command: process.execPath, args: [fakeServer, String(port), 'qwen4-q6'] },
       startupMinutes: 0.2,
+      copies: [],
     },
     stateDir: path.join(temp, name),
     opencodeFile: path.join(temp, name, 'opencode.json'),
@@ -117,6 +121,66 @@ describe('the configuration', () => {
 
   it('ignores the notes', () => {
     assert.equal(parseConfig({ $comment: 'mine', $schema: 'x' }).model, DEFAULTS.model);
+  });
+
+  it('keeps where a copy of the model is, none by default', () => {
+    assert.deepEqual(DEFAULTS.server.copies, []);
+    assert.deepEqual(parseConfig({ server: { copies: ['/Volumes/Disk/models/qwen'] } }).server.copies, ['/Volumes/Disk/models/qwen']);
+  });
+
+  it('reads the model from the start command: Hugging Face with its build, or a file', () => {
+    assert.deepEqual(modelSource(DEFAULTS), { repo: 'unsloth/Qwen4-35B-A3B-GGUF', quant: 'UD-Q6_K_XL' });
+    const file = { ...DEFAULTS, server: { ...DEFAULTS.server, start: { command: 'llama-server', args: ['-m', '/m/a.gguf'] } } };
+    assert.deepEqual(modelSource(file), { file: '/m/a.gguf' });
+    assert.equal(modelSource({ ...DEFAULTS, server: { ...DEFAULTS.server, start: null } }), null);
+  });
+});
+
+/**
+ * A Hugging Face cache as llama.cpp leaves it: the files in `blobs`, named by their hash, and a
+ * snapshot that links to them by name; a file still downloading ends in `.downloadInProgress`.
+ */
+const hub = (name: string, files: Record<string, string>, downloading: string[] = []) => {
+  const cache = path.join(temp, `hub-${name}`);
+  const root = path.join(cache, 'models--org--Model-GGUF');
+  const blobs = path.join(root, 'blobs');
+  mkdirSync(blobs, { recursive: true });
+  Object.entries(files).forEach(([file, content], at) => {
+    writeFileSync(path.join(blobs, `hash${at}`), content);
+    const link = path.join(root, 'snapshots', 'rev1', file);
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(path.relative(path.dirname(link), path.join(blobs, `hash${at}`)), link);
+  });
+  downloading.forEach((content, at) => writeFileSync(path.join(blobs, `partial${at}.downloadInProgress`), content));
+  return cache;
+};
+
+describe('the model on the disk', () => {
+  const split = {
+    'Q6_K_XL/Model-Q6_K_XL-00001-of-00002.gguf': 'a'.repeat(30),
+    'Q6_K_XL/Model-Q6_K_XL-00002-of-00002.gguf': 'b'.repeat(20),
+    'mmproj-BF16.gguf': 'c'.repeat(5),
+  };
+
+  it('is complete when every part is there, the vision projector counted', () => {
+    const files = modelInCache('org/Model-GGUF', 'Q6_K_XL', hub('complete', split));
+    assert.equal(files.state, 'complete');
+    assert.equal(files.state === 'complete' && files.bytes, 55);
+  });
+
+  it('is missing when a part is', () => {
+    const { 'Q6_K_XL/Model-Q6_K_XL-00002-of-00002.gguf': _, ...one } = split;
+    assert.equal(modelInCache('org/Model-GGUF', 'Q6_K_XL', hub('one-part', one)).state, 'missing');
+  });
+
+  it('is downloading while a file ends in .downloadInProgress, and says how much is there', () => {
+    const files = modelInCache('org/Model-GGUF', 'Q6_K_XL', hub('partial', { 'mmproj-BF16.gguf': 'c' }, ['x'.repeat(7), 'y'.repeat(3)]));
+    assert.deepEqual(files, { state: 'downloading', bytes: 10 });
+  });
+
+  it('takes only the build asked for: Q6_K is not Q6_K_XL', () => {
+    assert.equal(modelInCache('org/Model-GGUF', 'Q6_K', hub('other-build', split)).state, 'missing');
+    assert.equal(modelInCache('org/Model-GGUF', 'Q6_K_XL', path.join(temp, 'no-hub')).state, 'missing');
   });
 });
 
@@ -246,6 +310,93 @@ describe('check', () => {
     assert.ok(lines.some((line) => line.level === 'ERR' && /not qwen4/.test(line.text)));
   });
 
+  it('starts with node and the machine, so a session knows the computer it is on', async () => {
+    const lines = await check(await configWith('edit'), project());
+    assert.equal(lines[0].level, 'OK');
+    assert.match(lines[0].text, /^node \d+\./);
+    assert.match(lines[1].text, /^machine: .+, \d+ GB of memory/);
+  });
+
+  it('says whether the configuration is there; when it is not, next is setup', async () => {
+    const config = await configWith('edit');
+    const missing = await check(config, project(), path.join(temp, 'no-such', 'local.json'));
+    assert.ok(missing.some((line) => line.level === 'WARN' && /local\.json is missing, the defaults apply/.test(line.text)));
+    assert.equal(nextStep(missing), 'node scripts/delegate.ts setup --opencode');
+    const file = path.join(temp, 'there.json');
+    writeFileSync(file, '{}');
+    const there = await check(config, project(), file);
+    assert.ok(there.some((line) => line.level === 'OK' && line.text === `configuration: ${file}`));
+    assert.equal(nextStep(there), 'nothing: a round can start');
+  });
+
+  describe('the model', () => {
+    const withModel = async () => {
+      const config = await configWith('edit');
+      config.server.start = { command: process.execPath, args: [fakeServer, '0', 'qwen4-q6', '0', '-hf', 'org/Model-GGUF:Q6_K_XL'] };
+      return config;
+    };
+    const inCache = async <T,>(cache: string, run: () => Promise<T>): Promise<T> => {
+      const before = process.env.HF_HUB_CACHE;
+      process.env.HF_HUB_CACHE = cache;
+      try {
+        return await run();
+      } finally {
+        if (before === undefined) delete process.env.HF_HUB_CACHE;
+        else process.env.HF_HUB_CACHE = before;
+      }
+    };
+
+    it('complete in the cache is OK, with its size', async () => {
+      const cache = hub('check-complete', { 'Q6_K_XL/Model-Q6_K_XL.gguf': 'a' });
+      const lines = await inCache(cache, async () => check(await withModel(), project()));
+      assert.ok(lines.some((line) => line.level === 'OK' && /^model in the cache: org\/Model-GGUF:Q6_K_XL, 0\.0 GB/.test(line.text)));
+      assert.equal(nextStep(lines), 'nothing: a round can start');
+    });
+
+    it('missing blocks a round, and next is the download', async () => {
+      const lines = await inCache(path.join(temp, 'hub-empty'), async () => check(await withModel(), project()));
+      assert.ok(lines.some((line) => line.level === 'ERR' && /^model not on this machine: org\/Model-GGUF:Q6_K_XL; the first serve start downloads it/.test(line.text)));
+      assert.equal(nextStep(lines), 'node scripts/delegate.ts serve start');
+    });
+
+    it('stopped halfway is resumed by serve start', async () => {
+      const cache = hub('check-partial', {}, ['x'.repeat(4)]);
+      const lines = await inCache(cache, async () => check(await withModel(), project()));
+      assert.ok(lines.some((line) => line.level === 'ERR' && /^model downloading, or stopped halfway/.test(line.text)));
+      assert.equal(nextStep(lines), 'node scripts/delegate.ts serve start');
+    });
+
+    it('missing, with a copy on a disk: next points the server at the copy, past the ._ files of exFAT', async () => {
+      const copy = path.join(temp, 'disk', 'models', 'model');
+      mkdirSync(copy, { recursive: true });
+      for (const name of ['._Model-Q6_K_XL-00001-of-00002.gguf', 'Model-Q6_K_XL-00001-of-00002.gguf', 'Model-Q6_K_XL-00002-of-00002.gguf', 'mmproj-BF16.gguf', 'README.txt'])
+        writeFileSync(path.join(copy, name), 'x');
+      const config = await withModel();
+      config.server.copies = [path.join(temp, 'disk-not-connected'), copy];
+      const file = path.join(temp, 'with-copy.json');
+      writeFileSync(file, '{}');
+      const lines = await inCache(path.join(temp, 'hub-empty'), () => check(config, project(), file));
+      assert.ok(lines.some((line) => line.text === `copy of the model: ${path.join(temp, 'disk-not-connected')} (not connected)`));
+      assert.ok(lines.some((line) => line.text === `copy of the model: ${copy}`));
+      assert.equal(
+        nextStep(lines),
+        `use the copy: in ${file}, server.start.args "-m", "${copy}/Model-Q6_K_XL-00001-of-00002.gguf", "--mmproj", "${copy}/mmproj-BF16.gguf" instead of "-hf", "org/Model-GGUF:Q6_K_XL"`,
+      );
+    });
+  });
+
+  it('next follows the order of a first setup: the first line with a fix', () => {
+    const lines = [
+      { level: 'OK' as const, text: 'node 24', fix: 'never this' },
+      { level: 'ERR' as const, text: 'harness', fix: 'install the harness' },
+      { level: 'WARN' as const, text: 'configuration', fix: 'setup' },
+      { level: 'ERR' as const, text: 'model', fix: 'serve start' },
+    ];
+    assert.equal(nextStep(lines), 'install the harness');
+    assert.equal(nextStep([{ level: 'ERR', text: 'something with no command' }]), 'fix the ERR lines above');
+    assert.equal(nextStep([{ level: 'WARN', text: 'not in a git checkout' }]), 'nothing: a round can start');
+  });
+
   const project = () => {
     const { repo, commit } = repository(temp, `check-${Math.random().toString(36).slice(2)}`);
     commit('main', 'a.txt', 'x\n');
@@ -308,5 +459,7 @@ describe('the command line', () => {
     }
     assert.equal(status, 1);
     assert.match(out, /^ERR  harness not-there is not installed/m);
+    assert.match(out, new RegExp(`^OK   configuration: ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+    assert.match(out, /^next: fix the ERR lines above$/m);
   });
 });
