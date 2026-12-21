@@ -250,14 +250,18 @@ conversation's, so a new account or a new session finds them where they stopped.
 **The context of a round** is Claude's to manage, since a weaker model does it badly:
 
 - The check says the window (`context window: <n> tokens`, given to one round at a time) and
-  where the harness compacts (`compacts before <n> tokens`). opencode takes about 12,500 tokens
-  by itself, its instructions and tools, before it reads a file.
+  where the harness compacts (`compacts at <n> tokens`): at half the window, since opencode
+  decides after a step, before the files that step read are added, and one read can add 25,000
+  tokens. opencode takes about 12,500 tokens by itself, its instructions and tools, before it
+  reads a file.
 - Compaction is the harness's safety net, not the plan: the local model sums up its own work and
   can drop a constraint of the brief on the way. So a phase is sized to stay under half the
   window: the brief, the files the round has to read (about 4 characters a token, `wc -c`) and
   what it writes.
 - Each round's `summary.txt` says what it used: `context: peak <n> of <window> tokens (<p>%)`,
-  and `compacted` when it compacted.
+  `compacted <n> times` when it compacted, and `overflowed` when the server refused a request
+  larger than the window: opencode then compacts after the error and tells the model to stop and
+  ask when unsure, so the round can end on a question with nothing changed.
 
 1. **The branch.** The work goes on a branch of its own, from its issue (GOVERNANCE.md rules 2 and
    3). Uncommitted changes in the folder: ask the person first whether to commit them or set
@@ -277,12 +281,11 @@ conversation's, so a new account or a new session finds them where they stopped.
    the local model's server when it is down. Read
    its `status` from time to time; touch nothing in the folder while it runs. A round that
    loops - the output grows and no file changes, or the same error twice - is stopped and its
-   phase made smaller. A round that fails on a full context, with no compaction, is a phase too
-   big: split it.
+   phase made smaller. A round that overflowed is a phase too big: split it.
 5. **The review**, on `diff.patch` and `summary.txt` of the round:
    - the context: a round that compacted is read against every line of its brief, since what it
      dropped is where it goes wrong; over 70% of the window, or compacted, the next phases are
-     made smaller;
+     made smaller, the more the more times it compacted;
    - scope: only the files of the brief; any other is a defect;
    - the acceptance, run by Claude: a passing test the local model reports is not a passing test;
    - correctness: edge cases, errors handled, no stub that returns a fixed value, no TODO left
