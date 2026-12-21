@@ -95,6 +95,12 @@ the local model writes most of the tokens, Claude reads a diff instead of writin
 lines is not: the brief and the review cost more than writing them here. Heavy work the person
 sends local: say in one line that it is heavy, and do it only on their yes.
 
+A bug is Claude's to find, even one with a clear way to reproduce it: its cause is often spread
+over several files, and a weaker model guesses where Claude reads. Claude then writes the fix
+where the bug was, with the files already read. Local gets only what follows and is long and
+plain once the cause is known: the same fix in many files, the tests of each case - work whose
+brief is much shorter than what it writes.
+
 The effort, when the person fixed none: light `low`, standard `medium`, heavy `high`; heavy work
 that already failed once at `high` gets `xhigh` where the host has it. `max` only when the person
 asks for it: it is the costliest.
