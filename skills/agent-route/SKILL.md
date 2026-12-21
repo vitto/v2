@@ -324,8 +324,11 @@ conversation's, so a new account or a new session finds them where they stopped.
    - **three rounds** without acceptance: stop that phase and ask the person, one decision
      (`/v2:decide`): split the phase, Claude writes it, or leave it.
 7. **The end**: the project's checks on the whole branch, then `.v2/delegate/REPORT.md` - the
-   phases, the rounds of each, the tokens the local model wrote, the peak of its context and the
-   time it took (from the summaries), what is still open - and three to five lines to the person.
+   phases, the rounds of each, the tokens the local model wrote and processed, the peak of its
+   context and the time it took (from the summaries), what is still open - and three to five
+   lines to the person. The tokens processed, summed over the rounds, are the work this session
+   did not do: the report sets them beside what the brief and the review cost here, where the
+   host says it, so the saving is measured, not guessed.
    Then `serve stop`: the model leaves the memory, and a server the person started themselves,
    or one still working for another session, is left running. Pushing and the pull request
    follow GOVERNANCE.md as for any work; the merge is the person's (rule 1).
