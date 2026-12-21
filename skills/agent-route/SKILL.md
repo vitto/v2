@@ -1,7 +1,7 @@
 ---
 name: agent-route
-description: 'Picks the model and the effort a piece of work needs, and runs it in a subagent when the session''s do not fit; called mid-conversation, continues the work in a new session. Use before starting or delegating work; in Italian "che modello usi", "impegno alto", "fallo con haiku", "risparmia token".'
-argument-hint: "[auto | minimo | basso | medio | alto | massimo] [model] [the work]"
+description: 'Picks the model and the effort of a piece of work: a subagent, or a local model Claude drives and reviews; mid-conversation, continues in a new session. Use before starting or delegating work; in Italian "che modello usi", "impegno alto", "fallo con haiku", "fallo in locale", "risparmia token".'
+argument-hint: "[auto | minimo | basso | medio | alto | massimo] [model | local] [the work]"
 ---
 
 # The model and the effort of the work
@@ -66,6 +66,8 @@ Then one line, and stop: `route: <tier> -> <model>, effort <level> (auto | fixed
 - **A model** the person names (`haiku`, `sonnet`, `opus`, or a model of another host) is used as
   it is, within step 3: one their plan does not cover still needs their yes to what it costs.
   Without one, it is chosen in step 2.
+- **`local`**, or a local model by name (`qwen`, `qwen4`), or "in locale": the work goes to the
+  local executor of step 7, when the machine has one; heavy work still asks first (step 2).
 - The same can come in words instead of arguments: "fallo con impegno alto", "usa haiku per
   questo".
 - What the person fixed holds for this piece of work only.
@@ -84,6 +86,14 @@ One tier per piece of work, by what it asks for, not by how long it is:
   parts; text published in the person's name.
 
 Between two tiers, take the higher one: doing the work again costs more than the difference.
+
+**Local**, below light and standard, only on a machine with a local executor (step 7): work that
+ends in files and stands alone in a brief - code along a pattern the project has, its tests, its
+docs, mechanical changes across files. Not heavy work, and not work that leans on this
+conversation. Several phases of it, with Claude planning and reviewing each, are where local pays:
+the local model writes most of the tokens, Claude reads a diff instead of writing it. A handful of
+lines is not: the brief and the review cost more than writing them here. Heavy work the person
+sends local: say in one line that it is heavy, and do it only on their yes.
 
 The effort, when the person fixed none: light `low`, standard `medium`, heavy `high`; heavy work
 that already failed once at `high` gets `xhigh` where the host has it. `max` only when the person
@@ -109,6 +119,8 @@ yes covers that piece of work only.
   whether routing may use other models in this conversation.
 - **The model of the session** is the person's choice, made when they opened it: this step weighs
   only what the skill adds.
+- **A local model** costs nothing and asks no yes: it runs on the person's computer. What it adds
+  to the plan is Claude's planning and reviews, which this step weighs as any other work.
 
 ## 4. Here or in a subagent
 
@@ -137,6 +149,10 @@ conversation. Never take it for the one step 2 chose: nothing sets it by choosin
 - **Never switch the model of the session**, even where the host could. The cache holds for one
   model: the other would read the whole conversation again at full price, and so would the first
   one on the way back. The model of the session is the person's to choose, when they open it.
+- **Local** when step 2 found local work and `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts
+  check` passes: the loop of step 7, here in the session, which plans and reviews. When the check
+  fails, the work goes on as if there were no local executor, with one line that says what the
+  check found.
 - **Heavier than the session, and no subagent possible** (the host has none, or the work leans on
   the whole conversation): say it in one line before starting, in the person's language: heavy
   work, a session on <model> at effort <level> would do it better. Lighter work on a stronger
@@ -144,8 +160,9 @@ conversation. Never take it for the one step 2 chose: nothing sets it by choosin
   start on the lighter model.
 
 Before the work, one line: `route: <tier> -> <model>, effort <level> (auto | fixed), <here |
-subagent>`. The line says the effort the work runs at, not the one chosen: here, the effort of
-the session; in a subagent, the one it is given. When the two differ, the line says both:
+subagent | local>`; local names the local model and the rounds it may take:
+`route: standard -> local (qwen4), reviewed here, up to 3 rounds a phase`. The line says the
+effort the work runs at, not the one chosen: here, the effort of the session; in a subagent, the one it is given. When the two differ, the line says both:
 `route: heavy -> opus, effort medium (session; needs high), here`.
 
 ## 5. The hosts
@@ -160,6 +177,10 @@ release.
 Above `opus`, Claude Code has `fable`: the most capable model, and costlier than `opus`. A session
 on `fable` is of the heavy tier. Heavy work that resisted `opus` at `xhigh`, or that the person
 sends to it, may go up to `fable`, by step 3: when the plan covers it; otherwise only on their yes.
+
+**The local executor** is not a host of the table: it is set up on one machine, not in the project
+(a model on the computer, run headless by an agent harness, opencode with Ollama by default), and
+found by `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts check`, which says what is missing.
 
 **A host not in the table** (another agent harness, another AI service): find from its own docs
 or tools its models for the three tiers, its effort levels, whether it can run a piece of work
@@ -190,3 +211,62 @@ offer to add it to their global instructions, in their words, so it is not asked
 example "My plan covers haiku, sonnet and opus; fable and any other paid service are billed per
 use." That file is theirs, outside the project: write it only on their yes, and it is theirs to
 change when the plan changes.
+
+## 7. Local: Claude plans and reviews, a local model writes
+
+A model on the person's computer does the writing; Claude does what a weaker model gets wrong:
+the plan, the briefs, the reviews. The local model is fast and costs nothing, but it is
+inconsistent: the same brief can come back right twice and broken the third time. So nothing it
+writes is kept without a review, and nothing it says about its own work is taken as checked.
+
+The terms, for the person: the **orchestrator** is the model that plans and reviews (Claude, in
+this session); the **executor** is the model that writes (the local one); the **harness** is the
+program that gives the executor its tools - reading and writing files, running commands - and
+runs it **headless**, without an interface: it gets the brief, works, and exits.
+
+1. **The branch.** The work goes on a branch of its own, from its issue (GOVERNANCE.md rules 2 and
+   3). Uncommitted changes in the folder: ask the person first whether to commit them or set
+   them aside, since every round is read as a diff.
+2. **The plan**, written by Claude in `.v2/delegate/PLAN.md`: the goal in two or three lines, the
+   constraints (stack, style, what not to touch), then phases in order. A phase is one round of
+   the local model: one to four files, one behavior that can be checked, and its **acceptance**,
+   a command or a look that says it is done. Show the plan in a few lines and go on, unless the
+   person asked to approve it.
+3. **The brief** of each phase, `.v2/delegate/briefs/<phase>-r<round>.md`, written for a weaker
+   model and standing alone: what the project is, the steps, the files to change, to create and
+   not to touch, signatures, data shapes, an example of input and output, the command that
+   checks it, and "do not commit". Nothing it would have to guess from the plan: copy in what it
+   needs. Never a secret, a key or an `.env`.
+4. **The round**: `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts run <brief> <phase>-r<round>`,
+   in the background, since a round can outlast a command (tens of minutes on a laptop). Read
+   its `status` from time to time; touch nothing in the folder while it runs. A round that
+   loops - the output grows and no file changes, or the same error twice - is stopped and its
+   phase made smaller.
+5. **The review**, on `diff.patch` and `summary.txt` of the round:
+   - scope: only the files of the brief; any other is a defect;
+   - the acceptance, run by Claude: a passing test the local model reports is not a passing test;
+   - correctness: edge cases, errors handled, no stub that returns a fixed value, no TODO left
+     half done;
+   - coherence with the project: names, style, structure; no helper written again that exists;
+   - no secret in the code, no unchecked input to a shell, SQL or HTML; no dependency the brief
+     did not ask for;
+   - UI: the checks of `design-build` and `design-audit` apply as to any UI.
+6. **The outcome**:
+   - **accepted**: commit on the branch, `<type>(<area>): <phase> (local)`, then the next phase.
+     A cosmetic defect of one line Claude fixes and says so; a larger one goes to a last phase of
+     polish;
+   - **to fix**: the next round's brief is the first one with a section "Corrections": each a
+     file, a line, what is wrong and the behavior expected - described, not written for it;
+   - **wrong from the start**: discard what the round changed on this branch
+     (`git restore --staged --worktree .`, and `git clean -f -- <path>` for each file the round
+     created, by the diffstat; never a bare `git clean`) and write a smaller or plainer brief.
+   - **three rounds** without acceptance: stop that phase and ask the person, one decision
+     (`/v2:decide`): split the phase, Claude writes it, or leave it.
+7. **The end**: the project's checks on the whole branch, then `.v2/delegate/REPORT.md` - the
+   phases, the rounds of each, the tokens the local model wrote and the time it took (from the
+   summaries), what is still open - and three to five lines to the person. Pushing and the pull
+   request follow GOVERNANCE.md as for any work; the merge is the person's (rule 1).
+
+`.v2/delegate/` holds working files only: it goes in the project's `.gitignore`, added on the
+person's yes the first time.
+
