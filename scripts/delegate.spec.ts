@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -32,18 +32,21 @@ const temp = tempDir('delegate');
 
 /**
  * A server of the specs: answers `/v1/models` with one model, as llama-server and Ollama do, and
- * `/props` with its window and its slots (the fourth argument, 1 by default), as llama-server does.
+ * `/props` and `/slots` as llama-server does: its window, its slots (the fourth argument, 1 by
+ * default), and a fifth argument `busy` (a request running) or `asleep`.
  */
 const fakeServer = path.join(temp, 'fake-server.mjs');
 writeFileSync(
   fakeServer,
   `import http from 'node:http';
-const [port, model, delay, slots] = process.argv.slice(2);
+const [port, model, delay, slots, mode] = process.argv.slice(2);
 console.log('loading', model);
 setTimeout(() => http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
   if (req.url === '/v1/models') res.end(JSON.stringify({ object: 'list', data: [{ id: model, meta: { n_ctx_train: 1048576 } }] }));
-  else if (req.url === '/props') res.end(JSON.stringify({ total_slots: Number(slots ?? 1), default_generation_settings: { n_ctx: 65536 } }));
+  else if (req.url === '/props')
+    res.end(JSON.stringify({ total_slots: Number(slots ?? 1), is_sleeping: mode === 'asleep', default_generation_settings: { n_ctx: 65536 } }));
+  else if (req.url === '/slots') res.end(JSON.stringify([{ id: 0, is_processing: mode === 'busy' }]));
   else res.end('{}');
 }).listen(Number(port), '127.0.0.1'), Number(delay ?? 0));
 `,
@@ -150,6 +153,7 @@ describe('the configuration', () => {
     assert.equal(windowOf(DEFAULTS), 65536);
     const args = DEFAULTS.server.start!.args;
     assert.equal(args[args.indexOf('-np') + 1], '1');
+    assert.equal(args[args.indexOf('--sleep-idle-seconds') + 1], '600', 'a server forgotten up lets the model go');
     assert.equal(windowOf({ ...DEFAULTS, server: { ...DEFAULTS.server, start: { command: 'x', args: [] } } }), null);
   });
 });
@@ -266,6 +270,51 @@ describe('the server', () => {
     after(() => stopServer(other));
     assert.match(await stopServer(config), /not started by delegate\.ts: left running/);
     assert.ok(await ping(config.server.url));
+  });
+
+  it('never stops another program, nor waits on it, when the pid of its file was given to one after a restart', async () => {
+    const config = await configWith('edit');
+    const stranger = spawn('sleep', ['30'], { stdio: 'ignore' });
+    after(() => stranger.kill());
+    mkdirSync(config.stateDir, { recursive: true });
+    writeFileSync(path.join(config.stateDir, 'server.json'), JSON.stringify({ pid: stranger.pid, url: config.server.url, started: '2026-12-20T10:00:00Z' }));
+    assert.equal(await stopServer(config), 'no server to stop');
+    assert.equal(stranger.exitCode, null);
+    assert.ok(!stranger.killed && (() => { try { process.kill(stranger.pid!, 0); return true; } catch { return false; } })(), 'the other program still runs');
+    writeFileSync(path.join(config.stateDir, 'server.json'), JSON.stringify({ pid: stranger.pid, url: config.server.url, started: '2026-12-20T10:00:00Z' }));
+    assert.match(await serverStatus(config), /^down at /);
+    assert.equal((await startServer(config, 50)).state, 'started', 'not taken for a server still starting');
+    assert.match(await stopServer(config), /stopped the server/);
+  });
+
+  it('leaves running a server working on a request, unless forced', async () => {
+    const config = await configWith('edit');
+    config.server.start!.args.push('0', '1', 'busy');
+    await startServer(config, 50);
+    assert.match(await serverStatus(config), /working on a request/);
+    assert.match(await stopServer(config), /working on a request \(a round, perhaps of another session\): left running; serve stop --force/);
+    assert.ok(await ping(config.server.url));
+    assert.match(await stopServer(config, true), /stopped the server/);
+    assert.equal(await ping(config.server.url), null);
+  });
+
+  it('says when the server sleeps, its model out of the memory', async () => {
+    const config = await configWith('edit');
+    config.server.start!.args.push('0', '1', 'asleep');
+    await startServer(config, 50);
+    after(() => stopServer(config, true));
+    assert.match(await serverStatus(config), /started by delegate\.ts, pid \d+\), asleep: the model is out of the memory until the next request: qwen4-q6/);
+  });
+
+  it('does not take a server of another model for its own', async () => {
+    const config = await configWith('edit');
+    const other: LocalConfig = { ...config, stateDir: path.join(temp, 'another-model') };
+    other.server = { ...config.server, start: { command: process.execPath, args: [fakeServer, String(new URL(config.server.url).port), 'llama3'] } };
+    await startServer(other, 50);
+    after(() => stopServer(other, true));
+    const result = await startServer(config, 50);
+    assert.equal(result.state, 'failed');
+    assert.match(result.state === 'failed' ? result.message : '', /answers with llama3, not qwen4-q6/);
   });
 
   it('fails with the log when the server exits', async () => {
@@ -470,6 +519,18 @@ describe('check', () => {
       const line = lines.find((each) => /compacts at 57,344 tokens, not at 32,768/.test(each.text));
       assert.equal(line?.level, 'WARN');
       assert.equal(nextStep(lines), 'node scripts/delegate.ts setup --opencode');
+    });
+
+    it('llama-server holding the model while idle: next lets it sleep', async () => {
+      const config = await up(1);
+      addToOpencode({ ...config, server: { ...config.server, start: { command: 'x', args: ['-c', '65536'] } } });
+      const llama = (...more: string[]): LocalConfig => ({ ...config, server: { ...config.server, start: { command: 'llama-server', args: ['-c', '65536', '-np', '1', ...more] } } });
+      const awake = await check(llama(), project(), '/home/me/local.json');
+      const line = awake.find((each) => /holds the model in memory while idle/.test(each.text));
+      assert.equal(line?.level, 'WARN');
+      assert.equal(line?.fix, 'let it sleep when idle: in /home/me/local.json, "--sleep-idle-seconds", "600" in server.start.args, then node scripts/delegate.ts serve stop and serve start');
+      const sleeps = await check(llama('--sleep-idle-seconds', '600'), project());
+      assert.ok(sleeps.some((each) => each.level === 'OK' && each.text === 'the server sleeps after 10 idle minutes: the model leaves the memory until the next request'));
     });
 
     it('unknown to opencode: a round would fail instead of compacting, and next is setup', async () => {

@@ -21,7 +21,9 @@
   the OpenAI API (`GET <url>/v1/models`) works: Ollama on :11434, for one.
 
   A round never commits: its diff waits for Claude's review. The server is started when a round
-  needs it and stopped by `serve stop`, which stops only a server this script started.
+  needs it and stopped by `serve stop`, which stops only a server this script started, and not
+  while a request runs on it unless `--force`. Between the two it sleeps by itself after 10 idle
+  minutes: the model leaves the memory and comes back at the next request, in seconds.
 */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
@@ -99,6 +101,11 @@ export const DEFAULTS: LocalConfig = {
         '65536',
         '-np',
         '1',
+        // a server forgotten up holds the model in memory (tens of GB): after 10 idle minutes it
+        // sleeps, the model leaves the memory and comes back at the next request (4 seconds on
+        // the maintainer's Mac, 2026-12-21). 10 minutes outlast Claude's review between rounds.
+        '--sleep-idle-seconds',
+        '600',
         '--jinja',
         '--port',
         '8080',
@@ -237,6 +244,10 @@ export interface ServerContext {
   slots: number | null;
   /** The window the model was trained on. */
   trained: number | null;
+  /** Whether it sleeps: its model out of the memory until the next request. */
+  asleep: boolean;
+  /** The requests it is working on now: a round, perhaps of another session. */
+  busy: number;
 }
 
 /** The context of a server that answers as llama-server does (`/props`, `/v1/models`); nulls for what it does not say. */
@@ -250,11 +261,18 @@ export const serverContext = async (url: string): Promise<ServerContext> => {
       return null;
     }
   };
-  const [props, models] = await Promise.all([json('/props'), json('/v1/models')]);
+  const [props, models, slots] = await Promise.all([json('/props'), json('/v1/models'), json('/slots')]);
   const number = (value: unknown) => (typeof value === 'number' && value > 0 ? value : null);
   const settings = (props?.default_generation_settings ?? {}) as Record<string, unknown>;
   const meta = ((models?.data as { meta?: Record<string, unknown> }[] | undefined)?.[0]?.meta ?? {}) as Record<string, unknown>;
-  return { window: number(settings.n_ctx), slots: number(props?.total_slots), trained: number(meta.n_ctx_train) };
+  const working = Array.isArray(slots) ? (slots as { is_processing?: unknown }[]).filter((slot) => slot.is_processing === true).length : 0;
+  return {
+    window: number(settings.n_ctx),
+    slots: number(props?.total_slots),
+    trained: number(meta.n_ctx_train),
+    asleep: props?.is_sleeping === true,
+    busy: working,
+  };
 };
 
 export interface RoundContext {
@@ -316,6 +334,8 @@ interface ServerState {
   pid: number;
   url: string;
   started: string;
+  /** The command it was started with, to know the process again. */
+  command?: string;
 }
 
 const statePath = (config: LocalConfig) => path.join(config.stateDir, 'server.json');
@@ -336,6 +356,20 @@ const alive = (pid: number): boolean => {
   } catch {
     return false;
   }
+};
+
+/**
+ * Whether the state file names a server this script started and that still runs: its pid alive
+ * and running its command. After a restart of the computer the file stays and its pid can belong
+ * to another program, which is never stopped, nor taken for a server still starting.
+ */
+const ours = (config: LocalConfig, state: ServerState | null): state is ServerState => {
+  if (!state || !alive(state.pid)) return false;
+  const command = state.command ?? config.server.start?.command;
+  if (!command) return false;
+  const ps = spawnSync('ps', ['-p', String(state.pid), '-o', 'command='], { encoding: 'utf8' });
+  if (ps.error) return true; // no ps to ask: the pid alive is all there is to go on
+  return ps.stdout.includes(path.basename(command));
 };
 
 const tail = (file: string, lines = 15): string => {
@@ -360,8 +394,12 @@ export type StartResult =
 export const startServer = async (config: LocalConfig, pollMs = 1000): Promise<StartResult> => {
   const up = await ping(config.server.url);
   if (up) {
-    const state = readState(config);
-    return { state: 'running', ours: !!state && alive(state.pid), models: up };
+    if (!up.includes(config.server.model))
+      return {
+        state: 'failed',
+        message: `a server at ${config.server.url} answers with ${up.join(', ') || 'no model'}, not ${config.server.model}: stop it, or give server.url another port`,
+      };
+    return { state: 'running', ours: ours(config, readState(config)), models: up };
   }
   const start = config.server.start;
   if (!start) return { state: 'failed', message: `the server does not answer at ${config.server.url}, and no command starts it` };
@@ -371,7 +409,7 @@ export const startServer = async (config: LocalConfig, pollMs = 1000): Promise<S
       message: `${start.command} is not installed${INSTALL[start.command] ? `: ${INSTALL[start.command]}` : ''}`,
     };
   const previous = readState(config);
-  if (previous && alive(previous.pid)) return { state: 'starting', pid: previous.pid, log: tail(logPath(config)) };
+  if (ours(config, previous)) return { state: 'starting', pid: previous.pid, log: tail(logPath(config)) };
   mkdirSync(config.stateDir, { recursive: true });
   const log = openSync(logPath(config), 'a');
   let child: ChildProcess;
@@ -386,7 +424,8 @@ export const startServer = async (config: LocalConfig, pollMs = 1000): Promise<S
   let exited = false;
   child.on('exit', () => (exited = true));
   child.unref();
-  writeFileSync(statePath(config), `${JSON.stringify({ pid, url: config.server.url, started: new Date().toISOString() })}\n`);
+  const state: ServerState = { pid, url: config.server.url, started: new Date().toISOString(), command: start.command };
+  writeFileSync(statePath(config), `${JSON.stringify(state)}\n`);
   const deadline = Date.now() + config.server.startupMinutes * 60_000;
   while (Date.now() < deadline) {
     const models = await ping(config.server.url);
@@ -400,15 +439,21 @@ export const startServer = async (config: LocalConfig, pollMs = 1000): Promise<S
   return { state: 'starting', pid, log: tail(logPath(config)) };
 };
 
-/** Stops the server this script started; a server started by the person is left running. */
-export const stopServer = async (config: LocalConfig): Promise<string> => {
+/**
+ * Stops the server this script started; a server started by the person is left running, and so is
+ * one working on a request (a round, perhaps of another session) unless `force`.
+ */
+export const stopServer = async (config: LocalConfig, force = false): Promise<string> => {
   const state = readState(config);
-  if (!state || !alive(state.pid)) {
+  if (!ours(config, state)) {
     rmSync(statePath(config), { force: true });
     return (await ping(config.server.url))
       ? `the server at ${config.server.url} was not started by delegate.ts: left running`
       : 'no server to stop';
   }
+  const { busy } = await serverContext(config.server.url);
+  if (busy && !force)
+    return `the server is working on ${busy === 1 ? 'a request' : `${busy} requests`} (a round, perhaps of another session): left running; serve stop --force stops it anyway`;
   try {
     process.kill(-state.pid, 'SIGTERM');
   } catch {
@@ -423,9 +468,14 @@ export const stopServer = async (config: LocalConfig): Promise<string> => {
 export const serverStatus = async (config: LocalConfig): Promise<string> => {
   const models = await ping(config.server.url);
   const state = readState(config);
-  const ours = !!state && alive(state.pid);
-  if (models) return `up at ${config.server.url} (${ours ? `started by delegate.ts, pid ${state.pid}` : 'started by the person'}): ${models.join(', ') || 'no model'}`;
-  if (ours) return `starting (pid ${state.pid}); the log: ${logPath(config)}\n${tail(logPath(config), 5)}`;
+  const mine = ours(config, state);
+  if (models) {
+    const { asleep, busy } = await serverContext(config.server.url);
+    const doing = busy ? `working on ${busy === 1 ? 'a request' : `${busy} requests`}` : asleep ? 'asleep: the model is out of the memory until the next request' : 'idle';
+    return `up at ${config.server.url} (${mine ? `started by delegate.ts, pid ${state.pid}` : 'started by the person'}), ${doing}: ${models.join(', ') || 'no model'}`;
+  }
+  if (mine) return `starting (pid ${state.pid}); the log: ${logPath(config)}\n${tail(logPath(config), 5)}`;
+  if (state) rmSync(statePath(config), { force: true });
   return `down at ${config.server.url}`;
 };
 
@@ -775,6 +825,18 @@ export const check = async (config: LocalConfig, cwd: string, file?: string): Pr
     }
   }
 
+  // a server forgotten up holds the model in memory: llama-server can let it go when idle
+  if (path.basename(config.server.start?.command ?? '') === 'llama-server') {
+    const idle = Number(argOf(args, '--sleep-idle-seconds'));
+    if (idle > 0) say('OK', `the server sleeps after ${idle % 60 ? `${idle} idle seconds` : `${idle / 60} idle minute${idle === 60 ? '' : 's'}`}: the model leaves the memory until the next request`);
+    else
+      say(
+        'WARN',
+        'the server holds the model in memory while idle, until serve stop',
+        `let it sleep when idle: in ${where}, "--sleep-idle-seconds", "600" in server.start.args, then node scripts/delegate.ts serve stop and serve start`,
+      );
+  }
+
   if (git(cwd, ['rev-parse', '--show-toplevel'], true)) say('OK', 'in a git checkout');
   else say('WARN', 'not in a git checkout: a round needs one');
   return lines;
@@ -873,7 +935,7 @@ export const setup = (file: string, withOpencode: boolean): string[] => {
 
 // ---------------------------------------------------------------------------------------------
 
-const USAGE = `node scripts/delegate.ts setup [--opencode] | serve start|stop|status | run <brief.md> [label] | check  [--config=<file>]`;
+const USAGE = `node scripts/delegate.ts setup [--opencode] | serve start|stop [--force]|status | run <brief.md> [label] | check  [--config=<file>]`;
 
 const main = async (argv = process.argv.slice(2)): Promise<void> => {
   const args = parseArgs(argv);
@@ -887,7 +949,7 @@ const main = async (argv = process.argv.slice(2)): Promise<void> => {
   if (job === 'serve') {
     const action = rest[0] ?? 'status';
     if (action === 'status') console.info(await serverStatus(config));
-    else if (action === 'stop') console.info(await stopServer(config));
+    else if (action === 'stop') console.info(await stopServer(config, args.flag('force')));
     else if (action === 'start') {
       const result = await startServer(config);
       if (result.state === 'running') console.info(`already up: ${result.models.join(', ')}`);
