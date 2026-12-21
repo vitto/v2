@@ -93,8 +93,12 @@ export const DEFAULTS: LocalConfig = {
         'unsloth/Qwen4-35B-A3B-GGUF:UD-Q6_K_XL',
         '--alias',
         'qwen4-q6',
+        // the window of a round: 64k of the 1M the model was trained on (the maintainer's choice of
+        // 2026-12-21), all of it to the one round (-np 1) instead of shared by 4 slots
         '-c',
         '65536',
+        '-np',
+        '1',
         '--jinja',
         '--port',
         '8080',
@@ -192,6 +196,92 @@ export const ping = async (url: string): Promise<string[] | null> => {
   } catch {
     return null;
   }
+};
+
+/** The value after one of the names in a list of arguments: `-c 65536` gives `65536`. */
+const argOf = (args: string[], ...names: string[]): string | undefined => {
+  const at = args.findIndex((arg) => names.includes(arg));
+  return at >= 0 ? args[at + 1] : undefined;
+};
+
+/** The window the configuration asks the server for (`-c`), or null when it leaves it to the model. */
+export const windowOf = (config: LocalConfig): number | null => {
+  const value = Number(argOf(config.server.start?.args ?? [], '-c', '--ctx-size'));
+  return value > 0 ? value : null;
+};
+
+/**
+ * The tokens of a step opencode may write, beside what it reads: its `limit.output`. opencode
+ * compacts when what it reads would leave less than this, so 8192 of 65,536 compacts near 87%.
+ */
+export const OUTPUT_LIMIT = 8192;
+
+export interface ServerContext {
+  /** The tokens one request can hold (llama-server's `n_ctx` of a slot). */
+  window: number | null;
+  /** The requests it serves at once, which share its memory. */
+  slots: number | null;
+  /** The window the model was trained on. */
+  trained: number | null;
+}
+
+/** The context of a server that answers as llama-server does (`/props`, `/v1/models`); nulls for what it does not say. */
+export const serverContext = async (url: string): Promise<ServerContext> => {
+  const base = url.replace(/\/$/, '');
+  const json = async (route: string): Promise<Record<string, unknown> | null> => {
+    try {
+      const response = await fetch(`${base}${route}`, { signal: AbortSignal.timeout(3000) });
+      return response.ok ? ((await response.json()) as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+  const [props, models] = await Promise.all([json('/props'), json('/v1/models')]);
+  const number = (value: unknown) => (typeof value === 'number' && value > 0 ? value : null);
+  const settings = (props?.default_generation_settings ?? {}) as Record<string, unknown>;
+  const meta = ((models?.data as { meta?: Record<string, unknown> }[] | undefined)?.[0]?.meta ?? {}) as Record<string, unknown>;
+  return { window: number(settings.n_ctx), slots: number(props?.total_slots), trained: number(meta.n_ctx_train) };
+};
+
+export interface RoundContext {
+  /** The most tokens one step of the round held: what it read and wrote. */
+  peak: number;
+  steps: number;
+  /** Whether the harness compacted its conversation during the round. */
+  compacted: boolean;
+}
+
+/**
+ * The context a round used, from the steps opencode reports in its JSON lines (`tokens.total`, or
+ * the sum of its parts). A compaction shows as an event that names it, or as a step that holds
+ * less than half of the peak before it. Null when the harness reports no steps.
+ */
+export const contextOf = (output: string): RoundContext | null => {
+  let peak = 0;
+  let steps = 0;
+  let compacted = false;
+  for (const line of output.split('\n')) {
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const part = (event.part ?? {}) as Record<string, unknown>;
+    if (/compact/i.test(`${event.type ?? ''} ${part.type ?? ''}`)) compacted = true;
+    const tokens = part.tokens as Record<string, unknown> | undefined;
+    if (!tokens) continue;
+    const cache = (tokens.cache ?? {}) as Record<string, unknown>;
+    const count = (value: unknown) => (typeof value === 'number' ? value : 0);
+    const total =
+      count(tokens.total) ||
+      count(tokens.input) + count(tokens.output) + count(tokens.reasoning) + count(cache.read) + count(cache.write);
+    if (!total) continue;
+    steps++;
+    if (total < peak / 2) compacted = true;
+    peak = Math.max(peak, total);
+  }
+  return steps ? { peak, steps, compacted } : null;
 };
 
 interface ServerState {
@@ -415,6 +505,11 @@ export const runRound = async (
   write('diffstat.txt', stat ? `${stat}\n` : '');
   const output = existsSync(outFile) ? readFileSync(outFile, 'utf8') : '';
   const tokens = tokensOf(output);
+  const used = contextOf(output);
+  const window = (await serverContext(config.server.url)).window ?? windowOf(config);
+  const context = used
+    ? `context: peak ${used.peak.toLocaleString('en-US')}${window ? ` of ${window.toLocaleString('en-US')} tokens (${Math.round((used.peak / window) * 100)}%)` : ' tokens'} in ${used.steps} step${used.steps === 1 ? '' : 's'}${used.compacted ? ', compacted' : ''}`
+    : 'context: not reported';
   const status = result.timedOut ? 'timeout' : result.code === 0 ? 'done' : 'failed';
   return finish(status, result.code, [
     `label: ${label}`,
@@ -423,6 +518,7 @@ export const runRound = async (
     `exit code: ${result.code ?? 'none'}${result.error ? ` (${result.error})` : ''}`,
     `duration: ${duration(elapsed)}`,
     `output tokens: ${tokens ?? 'not reported'}`,
+    context,
     '--- files changed ---',
     stat || '(none)',
     '--- the last lines of the harness ---',
@@ -455,16 +551,12 @@ const freeBytes = (folder: string): number | null => {
 /** The model the server loads, read from its start command: from Hugging Face (`-hf <repo>[:<quant>]`) or a file (`-m`). */
 export const modelSource = (config: LocalConfig): { repo: string; quant: string | null } | { file: string } | null => {
   const args = config.server.start?.args ?? [];
-  const after = (...names: string[]) => {
-    const at = args.findIndex((arg) => names.includes(arg));
-    return at >= 0 ? args[at + 1] : undefined;
-  };
-  const hf = after('-hf', '--hf-repo');
+  const hf = argOf(args, '-hf', '--hf-repo');
   if (hf) {
     const [repo, quant] = hf.split(':');
     return { repo, quant: quant || null };
   }
-  const file = after('-m', '--model');
+  const file = argOf(args, '-m', '--model');
   return file ? { file } : null;
 };
 
@@ -593,10 +685,10 @@ export const check = async (config: LocalConfig, cwd: string, file?: string): Pr
   const copy = copies.find((each) => each.model)?.model;
   const source = modelSource(config);
   const answering = !!models?.includes(config.server.model);
+  const where = file ?? 'the configuration';
   if (source && 'repo' in source) {
     const name = `${source.repo}${source.quant ? `:${source.quant}` : ''}`;
     const files = modelInCache(source.repo, source.quant);
-    const where = file ?? 'the configuration';
     const useCopy = copy
       ? `use the copy: in ${where}, server.start.args "-m", "${copy.first}"${copy.projector ? `, "--mmproj", "${copy.projector}"` : ''} instead of "-hf", "${name}"`
       : null;
@@ -618,6 +710,38 @@ export const check = async (config: LocalConfig, cwd: string, file?: string): Pr
   for (const each of copies)
     say('OK', `copy of the model: ${each.folder}${each.model ? '' : existsSync(each.folder) ? ' (no .gguf in it)' : ' (not connected)'}`);
 
+  // the window of a round: what the server gives one request, and opencode knowing it
+  const live = answering ? await serverContext(config.server.url) : null;
+  const args = config.server.start?.args ?? [];
+  const window = live?.window ?? windowOf(config);
+  const slots = live?.slots ?? (Number(argOf(args, '-np', '--parallel')) || null);
+  const tokens = (count: number) => count.toLocaleString('en-US');
+  if (window) {
+    const trained = live?.trained ? ` of the ${tokens(live.trained)} the model was trained on` : '';
+    // llama-server serves 4 requests at once unless told otherwise: they share the window's memory
+    const shared = slots ? slots > 1 : config.server.start?.command === 'llama-server';
+    const restart = 'then node scripts/delegate.ts serve stop and serve start';
+    if (shared)
+      say(
+        'WARN',
+        `context window: ${tokens(window)} tokens${trained}, shared by ${slots ?? 'the default 4'} slots`,
+        `give the window to one round: in ${where}, "-np", "1" in server.start.args, ${restart}`,
+      );
+    else say('OK', `context window: ${tokens(window)} tokens${trained}, one round at a time`);
+    if (config.harness.command === 'opencode' || existsSync(config.opencodeFile)) {
+      const declared = opencodeWindow(config);
+      if (declared === window) say('OK', `${harness} compacts before ${tokens(window - OUTPUT_LIMIT)} tokens (limit.context ${tokens(window)})`);
+      else
+        say(
+          'WARN',
+          declared === null
+            ? `${harness} does not know the window: a round that fills it fails instead of compacting`
+            : `${harness} thinks the window is ${tokens(declared)} tokens, the server gives ${tokens(window)}`,
+          'node scripts/delegate.ts setup --opencode',
+        );
+    }
+  }
+
   if (git(cwd, ['rev-parse', '--show-toplevel'], true)) say('OK', 'in a git checkout');
   else say('WARN', 'not in a git checkout: a round needs one');
   return lines;
@@ -630,20 +754,38 @@ export const nextStep = (lines: CheckLine[]): string => {
   return lines.some((line) => line.level === 'ERR') ? 'fix the ERR lines above' : 'nothing: a round can start';
 };
 
-/** The provider block opencode needs for the model of the configuration, as `<provider>/<model>`. */
+/**
+ * The provider block opencode needs for the model of the configuration, as `<provider>/<model>`.
+ * With the window the server is given (`-c`), the model gets its `limit`: without it opencode
+ * does not know when the context is full, and a round that fills it fails instead of compacting.
+ */
 export const opencodeProvider = (config: LocalConfig): { id: string; block: Record<string, unknown> } => {
   const [id, ...rest] = config.model.split('/');
   const model = rest.join('/');
   if (!id || !model) throw new Error(`model ${config.model} is not <provider>/<model>`);
+  const window = windowOf(config);
   return {
     id,
     block: {
       npm: '@ai-sdk/openai-compatible',
       name: `${id} (local)`,
       options: { baseURL: `${config.server.url.replace(/\/$/, '')}/v1` },
-      models: { [model]: { name: model } },
+      models: { [model]: { name: model, ...(window ? { limit: { context: window, output: OUTPUT_LIMIT } } : {}) } },
     },
   };
+};
+
+/** The window opencode's configuration gives the model of the configuration, or null when it gives none. */
+export const opencodeWindow = (config: LocalConfig): number | null => {
+  const [id, ...rest] = config.model.split('/');
+  try {
+    const file = JSON.parse(readFileSync(config.opencodeFile, 'utf8')) as Record<string, unknown>;
+    const provider = ((file.provider ?? {}) as Record<string, { models?: Record<string, { limit?: { context?: unknown } }> }>)[id];
+    const context = provider?.models?.[rest.join('/')]?.limit?.context;
+    return typeof context === 'number' ? context : null;
+  } catch {
+    return null;
+  }
 };
 
 /**

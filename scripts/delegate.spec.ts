@@ -8,10 +8,13 @@ import {
   DEFAULTS,
   addToOpencode,
   check,
+  contextOf,
   modelInCache,
   modelSource,
   nextStep,
+  OUTPUT_LIMIT,
   opencodeProvider,
+  opencodeWindow,
   parseConfig,
   ping,
   runRound,
@@ -20,29 +23,35 @@ import {
   startServer,
   stopServer,
   tokensOf,
+  windowOf,
   type LocalConfig,
 } from './delegate.ts';
 import { repository, sh, tempDir } from './lib/testing.ts';
 
 const temp = tempDir('delegate');
 
-/** A server of the specs: answers `/v1/models` with one model, as llama-server and Ollama do. */
+/**
+ * A server of the specs: answers `/v1/models` with one model, as llama-server and Ollama do, and
+ * `/props` with its window and its slots (the fourth argument, 1 by default), as llama-server does.
+ */
 const fakeServer = path.join(temp, 'fake-server.mjs');
 writeFileSync(
   fakeServer,
   `import http from 'node:http';
-const [port, model, delay] = process.argv.slice(2);
+const [port, model, delay, slots] = process.argv.slice(2);
 console.log('loading', model);
 setTimeout(() => http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
-  res.end(JSON.stringify(req.url === '/v1/models' ? { object: 'list', data: [{ id: model }] } : {}));
+  if (req.url === '/v1/models') res.end(JSON.stringify({ object: 'list', data: [{ id: model, meta: { n_ctx_train: 1048576 } }] }));
+  else if (req.url === '/props') res.end(JSON.stringify({ total_slots: Number(slots ?? 1), default_generation_settings: { n_ctx: 65536 } }));
+  else res.end('{}');
 }).listen(Number(port), '127.0.0.1'), Number(delay ?? 0));
 `,
 );
 
 /**
  * A harness of the specs: what it does comes from its first argument. \`edit\` changes a file and
- * creates one, printing JSON lines with tokens as opencode does; \`fail\` exits 3; \`sleep\` waits.
+ * creates one, printing a step's tokens in JSON lines as opencode does; \`fail\` exits 3; \`sleep\` waits.
  */
 const fakeHarness = path.join(temp, 'fake-harness.mjs');
 writeFileSync(
@@ -54,8 +63,10 @@ console.log(JSON.stringify({ type: 'start', model, brief: brief.slice(0, 20) }))
 if (mode === 'edit') {
   appendFileSync('a.txt', 'changed by the round\\n');
   writeFileSync('new.txt', 'created by the round\\n');
-  console.log(JSON.stringify({ type: 'step', tokens: { input: 900, output: 120 } }));
-  console.log(JSON.stringify({ type: 'step', tokens: { input: 300, output: 80 } }));
+  const step = (total, input, output) =>
+    console.log(JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', tokens: { total, input, output, reasoning: 0, cache: { read: total - input - output, write: 0 } } } }));
+  step(12600, 900, 120);
+  step(13100, 300, 80);
   console.log('done: changed a.txt, created new.txt');
 } else if (mode === 'fail') { console.log('cannot do it'); process.exit(3); }
 else if (mode === 'sleep') { setTimeout(() => {}, 60000); }
@@ -133,6 +144,35 @@ describe('the configuration', () => {
     const file = { ...DEFAULTS, server: { ...DEFAULTS.server, start: { command: 'llama-server', args: ['-m', '/m/a.gguf'] } } };
     assert.deepEqual(modelSource(file), { file: '/m/a.gguf' });
     assert.equal(modelSource({ ...DEFAULTS, server: { ...DEFAULTS.server, start: null } }), null);
+  });
+
+  it('gives the round a window of 64k, all of it: one slot', () => {
+    assert.equal(windowOf(DEFAULTS), 65536);
+    const args = DEFAULTS.server.start!.args;
+    assert.equal(args[args.indexOf('-np') + 1], '1');
+    assert.equal(windowOf({ ...DEFAULTS, server: { ...DEFAULTS.server, start: { command: 'x', args: [] } } }), null);
+  });
+});
+
+describe('the context of a round', () => {
+  const step = (total: number) => JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', tokens: { total, input: 10, output: 5 } } });
+
+  it('is the peak of the steps opencode reports', () => {
+    assert.deepEqual(contextOf([step(12517), 'not json', step(30000), step(28000)].join('\n')), { peak: 30000, steps: 3, compacted: false });
+  });
+
+  it('sums the parts when a step reports no total', () => {
+    const line = JSON.stringify({ part: { tokens: { input: 100, output: 20, reasoning: 30, cache: { read: 1000, write: 50 } } } });
+    assert.deepEqual(contextOf(line), { peak: 1200, steps: 1, compacted: false });
+  });
+
+  it('finds a compaction, by its event or by a step that holds less than half the peak', () => {
+    assert.equal(contextOf([step(50000), step(12000)].join('\n'))?.compacted, true);
+    assert.equal(contextOf([step(20000), JSON.stringify({ type: 'compaction' }), step(21000)].join('\n'))?.compacted, true);
+  });
+
+  it('is not reported when the harness reports no steps', () => {
+    assert.equal(contextOf('plain text\n{"type":"text"}'), null);
   });
 });
 
@@ -245,6 +285,7 @@ describe('a round', () => {
     assert.match(diff, /new\.txt/);
     assert.doesNotMatch(diff, /\.v2\/delegate/, 'the records are not part of the diff');
     assert.match(result.summary, /output tokens: 200/);
+    assert.match(result.summary, /^context: peak 13,100 of 65,536 tokens \(20%\) in 2 steps$/m);
     assert.match(result.summary, /done: changed a\.txt/);
     assert.match(readFileSync(path.join(folder, 'output.log'), 'utf8'), /"model":"llamacpp\/qwen4-q6"/);
     assert.ok(await ping(config.server.url), 'the server was started for the round');
@@ -385,6 +426,41 @@ describe('check', () => {
     });
   });
 
+  describe('the window', () => {
+    const up = async (slots: number) => {
+      const config = await configWith('edit');
+      config.server.start = { command: process.execPath, args: [...config.server.start!.args, '0', String(slots)] };
+      await startServer(config, 50);
+      return config;
+    };
+
+    it('given to one round, and known to opencode, is OK', async () => {
+      const config = await up(1);
+      config.server.start!.args.push('-c', '65536');
+      addToOpencode(config);
+      const lines = await check(config, project());
+      assert.ok(lines.some((line) => line.level === 'OK' && line.text === 'context window: 65,536 tokens of the 1,048,576 the model was trained on, one round at a time'));
+      assert.ok(lines.some((line) => line.level === 'OK' && /compacts before 57,344 tokens \(limit\.context 65,536\)/.test(line.text)));
+      assert.equal(nextStep(lines), 'nothing: a round can start');
+    });
+
+    it('shared by several slots: next gives it to one round', async () => {
+      const lines = await check(await up(4), project(), '/home/me/local.json');
+      assert.ok(lines.some((line) => line.level === 'WARN' && /, shared by 4 slots$/.test(line.text)));
+      const fix = lines.find((line) => /shared by/.test(line.text))?.fix;
+      assert.equal(fix, 'give the window to one round: in /home/me/local.json, "-np", "1" in server.start.args, then node scripts/delegate.ts serve stop and serve start');
+    });
+
+    it('unknown to opencode: a round would fail instead of compacting, and next is setup', async () => {
+      const config = await up(1);
+      writeFileSync(config.opencodeFile, JSON.stringify({ provider: { llamacpp: { models: { 'qwen4-q6': { name: 'qwen4-q6' } } } } }));
+      const lines = await check(config, project());
+      const line = lines.find((each) => /does not know the window/.test(each.text));
+      assert.equal(line?.level, 'WARN');
+      assert.equal(nextStep(lines), 'node scripts/delegate.ts setup --opencode');
+    });
+  });
+
   it('next follows the order of a first setup: the first line with a fix', () => {
     const lines = [
       { level: 'OK' as const, text: 'node 24', fix: 'never this' },
@@ -428,6 +504,15 @@ describe('setup', () => {
     assert.deepEqual(file.provider.anthropic, { x: 1 });
     assert.deepEqual(Object.keys(file.provider.llamacpp.models).sort(), ['other', 'qwen4-q6']);
     assert.equal(file.provider.llamacpp.npm, '@ai-sdk/openai-compatible');
+  });
+
+  it('tells opencode the window the server is given, so it compacts instead of failing', async () => {
+    assert.deepEqual(opencodeProvider(DEFAULTS).block.models, { 'qwen4-q6': { name: 'qwen4-q6', limit: { context: 65536, output: OUTPUT_LIMIT } } });
+    const config = await configWith('edit');
+    assert.equal(opencodeWindow(config), null, 'no file yet');
+    config.server.start!.args.push('-c', '32768');
+    addToOpencode(config);
+    assert.equal(opencodeWindow(config), 32768);
   });
 
   it('refuses a file with comments instead of losing them', async () => {
