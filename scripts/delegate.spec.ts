@@ -162,12 +162,12 @@ describe('the context of a round', () => {
   const step = (total: number) => JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', tokens: { total, input: 10, output: 5 } } });
 
   it('is the peak of the steps opencode reports', () => {
-    assert.deepEqual(contextOf([step(12517), 'not json', step(30000), step(28000)].join('\n')), { peak: 30000, steps: 3, compactions: 0, overflow: null });
+    assert.deepEqual(contextOf([step(12517), 'not json', step(30000), step(28000)].join('\n')), { peak: 30000, steps: 3, processed: 70517, compactions: 0, overflow: null });
   });
 
   it('sums the parts when a step reports no total', () => {
     const line = JSON.stringify({ part: { tokens: { input: 100, output: 20, reasoning: 30, cache: { read: 1000, write: 50 } } } });
-    assert.deepEqual(contextOf(line), { peak: 1200, steps: 1, compactions: 0, overflow: null });
+    assert.deepEqual(contextOf(line), { peak: 1200, steps: 1, processed: 1200, compactions: 0, overflow: null });
   });
 
   it('finds a request the server refused as larger than the window, and its size', () => {
@@ -175,8 +175,8 @@ describe('the context of a round', () => {
       type: 'error',
       error: { name: 'ContextOverflowError', data: { message: 'request (68519 tokens) exceeds the available context size (65536 tokens), try increasing it' } },
     });
-    assert.deepEqual(contextOf([step(42976), refused, step(5938)].join('\n')), { peak: 42976, steps: 2, compactions: 1, overflow: 68519 });
-    assert.deepEqual(contextOf(JSON.stringify({ type: 'error', error: { name: 'ContextOverflowError' } })), { peak: 0, steps: 0, compactions: 0, overflow: 0 });
+    assert.deepEqual(contextOf([step(42976), refused, step(5938)].join('\n')), { peak: 42976, steps: 2, processed: 48914, compactions: 1, overflow: 68519 });
+    assert.deepEqual(contextOf(JSON.stringify({ type: 'error', error: { name: 'ContextOverflowError' } })), { peak: 0, steps: 0, processed: 0, compactions: 0, overflow: 0 });
   });
 
   it('counts the compactions, by their event or by a step that holds less than half the one before', () => {
@@ -184,7 +184,7 @@ describe('the context of a round', () => {
     assert.equal(contextOf([step(20000), JSON.stringify({ type: 'compaction' }), step(21000)].join('\n'))?.compactions, 1);
     // the round of 2026-12-21 that read six files: four compactions, and steps that grow back after each
     const round = [12849, 38482, 2794, 19351, 19825, 46020, 10202, 14508, 15345, 30666, 45969, 8349, 14196, 29478, 44691, 6497, 14055];
-    assert.deepEqual(contextOf(round.map(step).join('\n')), { peak: 46020, steps: 17, compactions: 4, overflow: null });
+    assert.deepEqual(contextOf(round.map(step).join('\n')), { peak: 46020, steps: 17, processed: 373277, compactions: 4, overflow: null });
   });
 
   it('is not reported when the harness reports no steps', () => {
@@ -346,6 +346,7 @@ describe('a round', () => {
     assert.match(diff, /new\.txt/);
     assert.doesNotMatch(diff, /\.v2\/delegate/, 'the records are not part of the diff');
     assert.match(result.summary, /output tokens: 200/);
+    assert.match(result.summary, /^tokens processed: 25,700 \(what its 2 steps read and wrote, summed\)$/m);
     assert.match(result.summary, /^context: peak 13,100 of 65,536 tokens \(20%\) in 2 steps$/m);
     assert.match(result.summary, /done: changed a\.txt/);
     assert.match(readFileSync(path.join(folder, 'output.log'), 'utf8'), /"model":"llamacpp\/qwen4-q6"/);

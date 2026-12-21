@@ -279,6 +279,12 @@ export interface RoundContext {
   /** The most tokens one step of the round held: what it read and wrote. */
   peak: number;
   steps: number;
+  /**
+   * The tokens the model processed in the round: what each step read and wrote, summed. Each step
+   * reads the conversation again, so this is what an agent doing the round would have spent - the
+   * work Claude did not do, beside the brief and the review it did.
+   */
+  processed: number;
   /** The times the harness compacted its conversation during the round: how far the phase outgrew the window. */
   compactions: number;
   /** The tokens of a request the server refused as larger than its window (0 when it did not say); null when none was. */
@@ -294,6 +300,7 @@ export interface RoundContext {
 export const contextOf = (output: string): RoundContext | null => {
   let peak = 0;
   let steps = 0;
+  let processed = 0;
   let events = 0;
   let drops = 0;
   let last = 0;
@@ -321,13 +328,14 @@ export const contextOf = (output: string): RoundContext | null => {
       count(tokens.input) + count(tokens.output) + count(tokens.reasoning) + count(cache.read) + count(cache.write);
     if (!total) continue;
     steps++;
+    processed += total;
     if (total < last / 2) drops++;
     last = total;
     peak = Math.max(peak, total);
   }
   // a harness that names its compactions and whose steps drop with them counts each once
   const compactions = Math.max(events, drops);
-  return steps || overflow !== null ? { peak, steps, compactions, overflow } : null;
+  return steps || overflow !== null ? { peak, steps, processed, compactions, overflow } : null;
 };
 
 interface ServerState {
@@ -596,6 +604,7 @@ export const runRound = async (
     `exit code: ${result.code ?? 'none'}${result.error ? ` (${result.error})` : ''}`,
     `duration: ${duration(elapsed)}`,
     `output tokens: ${tokens ?? 'not reported'}`,
+    `tokens processed: ${used?.steps ? `${used.processed.toLocaleString('en-US')} (what its ${used.steps} step${used.steps === 1 ? '' : 's'} read and wrote, summed)` : 'not reported'}`,
     context,
     '--- files changed ---',
     stat || '(none)',
