@@ -253,6 +253,18 @@ conversation's, so a new account or a new session finds them where they stopped.
   copy of the model on another disk goes in `server.copies`, and when the cache lacks the model
   the check's `next:` points the server at the copy instead of downloading it again.
 
+**The server** holds the model in memory, tens of gigabytes, so it is up only while there is work:
+
+- `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts serve start`, `serve stop`, `serve status`: also
+  when the person asks ("accendi il modello locale", "spegni qwen", "il server gira?"). A round
+  starts it by itself when it is down; the person sees it in a browser at the server's address
+  (llama-server's own page), or in Activity Monitor as `llama-server`.
+- `serve stop` stops only a server the script started, and not one working on a request - a
+  round, perhaps of another session: wait for it, and `--force` only on the person's yes.
+- Forgotten up, it sleeps after 10 idle minutes: the model leaves the memory and comes back at the
+  next request in seconds. `serve status` says `asleep`; a server that never sleeps is a warning
+  of the check, whose `next:` sets it.
+
 **The context of a round** is Claude's to manage, since a weaker model does it badly:
 
 - The check says the window (`context window: <n> tokens`, given to one round at a time) and
@@ -313,10 +325,10 @@ conversation's, so a new account or a new session finds them where they stopped.
      (`/v2:decide`): split the phase, Claude writes it, or leave it.
 7. **The end**: the project's checks on the whole branch, then `.v2/delegate/REPORT.md` - the
    phases, the rounds of each, the tokens the local model wrote, the peak of its context and the
-   time it took (from the summaries), what is still open - and three to five lines to the person. Then
-   `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts serve stop`: the model leaves the memory, and a
-   server the person started themselves is left running. Pushing and the pull
-   request follow GOVERNANCE.md as for any work; the merge is the person's (rule 1).
+   time it took (from the summaries), what is still open - and three to five lines to the person.
+   Then `serve stop`: the model leaves the memory, and a server the person started themselves,
+   or one still working for another session, is left running. Pushing and the pull request
+   follow GOVERNANCE.md as for any work; the merge is the person's (rule 1).
 
 `.v2/delegate/` holds working files only: it goes in the project's `.gitignore`, added on the
 person's yes the first time.
