@@ -247,14 +247,26 @@ conversation's, so a new account or a new session finds them where they stopped.
   copy of the model on another disk goes in `server.copies`, and when the cache lacks the model
   the check's `next:` points the server at the copy instead of downloading it again.
 
+**The context of a round** is Claude's to manage, since a weaker model does it badly:
+
+- The check says the window (`context window: <n> tokens`, given to one round at a time) and
+  where the harness compacts (`compacts before <n> tokens`). opencode takes about 12,500 tokens
+  by itself, its instructions and tools, before it reads a file.
+- Compaction is the harness's safety net, not the plan: the local model sums up its own work and
+  can drop a constraint of the brief on the way. So a phase is sized to stay under half the
+  window: the brief, the files the round has to read (about 4 characters a token, `wc -c`) and
+  what it writes.
+- Each round's `summary.txt` says what it used: `context: peak <n> of <window> tokens (<p>%)`,
+  and `compacted` when it compacted.
+
 1. **The branch.** The work goes on a branch of its own, from its issue (GOVERNANCE.md rules 2 and
    3). Uncommitted changes in the folder: ask the person first whether to commit them or set
    them aside, since every round is read as a diff.
 2. **The plan**, written by Claude in `.v2/delegate/PLAN.md`: the goal in two or three lines, the
    constraints (stack, style, what not to touch), then phases in order. A phase is one round of
-   the local model: one to four files, one behavior that can be checked, and its **acceptance**,
-   a command or a look that says it is done. Show the plan in a few lines and go on, unless the
-   person asked to approve it.
+   the local model: one to four files, one behavior that can be checked, under half the window,
+   and its **acceptance**, a command or a look that says it is done. Show the plan in a few lines
+   and go on, unless the person asked to approve it.
 3. **The brief** of each phase, `.v2/delegate/briefs/<phase>-r<round>.md`, written for a weaker
    model and standing alone: what the project is, the steps, the files to change, to create and
    not to touch, signatures, data shapes, an example of input and output, the command that
@@ -265,8 +277,12 @@ conversation's, so a new account or a new session finds them where they stopped.
    the local model's server when it is down. Read
    its `status` from time to time; touch nothing in the folder while it runs. A round that
    loops - the output grows and no file changes, or the same error twice - is stopped and its
-   phase made smaller.
+   phase made smaller. A round that fails on a full context, with no compaction, is a phase too
+   big: split it.
 5. **The review**, on `diff.patch` and `summary.txt` of the round:
+   - the context: a round that compacted is read against every line of its brief, since what it
+     dropped is where it goes wrong; over 70% of the window, or compacted, the next phases are
+     made smaller;
    - scope: only the files of the brief; any other is a defect;
    - the acceptance, run by Claude: a passing test the local model reports is not a passing test;
    - correctness: edge cases, errors handled, no stub that returns a fixed value, no TODO left
@@ -287,8 +303,8 @@ conversation's, so a new account or a new session finds them where they stopped.
    - **three rounds** without acceptance: stop that phase and ask the person, one decision
      (`/v2:decide`): split the phase, Claude writes it, or leave it.
 7. **The end**: the project's checks on the whole branch, then `.v2/delegate/REPORT.md` - the
-   phases, the rounds of each, the tokens the local model wrote and the time it took (from the
-   summaries), what is still open - and three to five lines to the person. Then
+   phases, the rounds of each, the tokens the local model wrote, the peak of its context and the
+   time it took (from the summaries), what is still open - and three to five lines to the person. Then
    `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts serve stop`: the model leaves the memory, and a
    server the person started themselves is left running. Pushing and the pull
    request follow GOVERNANCE.md as for any work; the merge is the person's (rule 1).
