@@ -152,7 +152,7 @@ conversation. Never take it for the one step 2 chose: nothing sets it by choosin
 - **Local** when step 2 found local work and `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts
   check` passes: the loop of step 7, here in the session, which plans and reviews. When the check
   fails, the work goes on as if there were no local executor, with one line that says what the
-  check found.
+  check found and its `next:`.
 - **Heavier than the session, and no subagent possible** (the host has none, or the work leans on
   the whole conversation): say it in one line before starting, in the person's language: heavy
   work, a session on <model> at effort <level> would do it better. Lighter work on a stronger
@@ -180,8 +180,13 @@ on `fable` is of the heavy tier. Heavy work that resisted `opus` at `xhigh`, or 
 sends to it, may go up to `fable`, by step 3: when the plan covers it; otherwise only on their yes.
 
 **The local executor** is not a host of the table: it is set up on one machine, not in the project
-(a model on the computer, run headless by an agent harness, opencode with Ollama by default), and
-found by `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts check`, which says what is missing.
+(a model on the computer, run headless by an agent harness: opencode with llama.cpp's
+`llama-server` by default), and found by `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts check`.
+The check is the machine's own record, so read it instead of a conversation or a memory: it holds
+with any account and in any session. It reads the computer (memory, free disk), the harness, the
+server, the configuration in `~/.config/v2/local.json`, the model on the disk (complete, still
+downloading, or missing) and a copy of it elsewhere, and its last line, `next:`, is the one
+command that moves the machine forward.
 
 **A host not in the table** (another agent harness, another AI service): find from its own docs
 or tools its models for the three tiers, its effort levels, whether it can run a piece of work
@@ -224,6 +229,23 @@ The terms, for the person: the **orchestrator** is the model that plans and revi
 this session); the **executor** is the model that writes (the local one); the **harness** is the
 program that gives the executor its tools - reading and writing files, running commands - and
 runs it **headless**, without an interface: it gets the brief, works, and exits.
+
+**Setting the machine up**, when the person asks for it ("prepara il modello locale", "configura
+qwen"), or sends work local and the check fails: the steps are the check's, not this
+conversation's, so a new account or a new session finds them where they stopped.
+
+- Run `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts check`, say in a few lines where the machine
+  stands, and propose its `next:`. Each command runs on the person's yes, since it installs a
+  program, writes their configuration or downloads tens of gigabytes: say what it does, how much
+  it downloads and the free disk the check reports. Then the check again, until `next: nothing: a
+  round can start`.
+- `serve start` on a model not yet on the disk downloads it, for hours on a slow line: run it in
+  the background, read `serve status` and the last lines of the log it names from time to time,
+  and keep the computer awake where the host can. A download stopped halfway is resumed by
+  `serve start`; the files ending in `.downloadInProgress` are its progress, never deleted.
+- What the check cannot find by itself goes in `~/.config/v2/local.json`, on the person's yes: a
+  copy of the model on another disk goes in `server.copies`, and when the cache lacks the model
+  the check's `next:` points the server at the copy instead of downloading it again.
 
 1. **The branch.** The work goes on a branch of its own, from its issue (GOVERNANCE.md rules 2 and
    3). Uncommitted changes in the folder: ask the person first whether to commit them or set
