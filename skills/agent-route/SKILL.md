@@ -162,7 +162,8 @@ conversation. Never take it for the one step 2 chose: nothing sets it by choosin
 Before the work, one line: `route: <tier> -> <model>, effort <level> (auto | fixed), <here |
 subagent | local>`; local names the local model and the rounds it may take:
 `route: standard -> local (qwen4), reviewed here, up to 3 rounds a phase`. The line says the
-effort the work runs at, not the one chosen: here, the effort of the session; in a subagent, the one it is given. When the two differ, the line says both:
+effort the work runs at, not the one chosen: here, the effort of the session; in a subagent,
+the one it is given. When the two differ, the line says both:
 `route: heavy -> opus, effort medium (session; needs high), here`.
 
 ## 5. The hosts
