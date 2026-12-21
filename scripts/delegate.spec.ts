@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+import {
+  DEFAULTS,
+  addToOpencode,
+  check,
+  opencodeProvider,
+  parseConfig,
+  ping,
+  runRound,
+  serverStatus,
+  setup,
+  startServer,
+  stopServer,
+  tokensOf,
+  type LocalConfig,
+} from './delegate.ts';
+import { repository, sh, tempDir } from './lib/testing.ts';
+
+const temp = tempDir('delegate');
+
+/** A server of the specs: answers `/v1/models` with one model, as llama-server and Ollama do. */
+const fakeServer = path.join(temp, 'fake-server.mjs');
+writeFileSync(
+  fakeServer,
+  `import http from 'node:http';
+const [port, model, delay] = process.argv.slice(2);
+console.log('loading', model);
+setTimeout(() => http.createServer((req, res) => {
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify(req.url === '/v1/models' ? { object: 'list', data: [{ id: model }] } : {}));
+}).listen(Number(port), '127.0.0.1'), Number(delay ?? 0));
+`,
+);
+
+/**
+ * A harness of the specs: what it does comes from its first argument. \`edit\` changes a file and
+ * creates one, printing JSON lines with tokens as opencode does; \`fail\` exits 3; \`sleep\` waits.
+ */
+const fakeHarness = path.join(temp, 'fake-harness.mjs');
+writeFileSync(
+  fakeHarness,
+  `import { writeFileSync, appendFileSync } from 'node:fs';
+const [mode, model, brief] = process.argv.slice(2);
+if (mode === 'models') { console.log('llamacpp/qwen4-q6'); process.exit(0); }
+console.log(JSON.stringify({ type: 'start', model, brief: brief.slice(0, 20) }));
+if (mode === 'edit') {
+  appendFileSync('a.txt', 'changed by the round\\n');
+  writeFileSync('new.txt', 'created by the round\\n');
+  console.log(JSON.stringify({ type: 'step', tokens: { input: 900, output: 120 } }));
+  console.log(JSON.stringify({ type: 'step', tokens: { input: 300, output: 80 } }));
+  console.log('done: changed a.txt, created new.txt');
+} else if (mode === 'fail') { console.log('cannot do it'); process.exit(3); }
+else if (mode === 'sleep') { setTimeout(() => {}, 60000); }
+`,
+);
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const server = createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => resolve(port));
+    });
+  });
+
+const configWith = async (mode: string, over: Partial<LocalConfig> = {}): Promise<LocalConfig> => {
+  const port = await freePort();
+  const name = `state-${port}`;
+  const config: LocalConfig = {
+    ...DEFAULTS,
+    harness: { command: process.execPath, args: [fakeHarness, mode, '{model}'], models: [fakeHarness, 'models'] },
+    server: {
+      url: `http://127.0.0.1:${port}`,
+      model: 'qwen4-q6',
+      start: { command: process.execPath, args: [fakeServer, String(port), 'qwen4-q6'] },
+      startupMinutes: 0.2,
+    },
+    stateDir: path.join(temp, name),
+    opencodeFile: path.join(temp, name, 'opencode.json'),
+    ...over,
+  };
+  mkdirSync(config.stateDir, { recursive: true });
+  after(() => stopServer(config));
+  return config;
+};
+
+describe('the configuration', () => {
+  it('takes the defaults for what the file leaves out', () => {
+    const config = parseConfig({ timeoutMinutes: 20, server: { url: 'http://127.0.0.1:11434', model: 'qwen4' } });
+    assert.equal(config.timeoutMinutes, 20);
+    assert.equal(config.server.url, 'http://127.0.0.1:11434');
+    assert.deepEqual(config.server.start, DEFAULTS.server.start);
+    assert.equal(config.model, 'llamacpp/qwen4-q6');
+  });
+
+  it('defaults to llama.cpp with the 6-bit build, since Ollama cannot pull its parts', () => {
+    assert.equal(DEFAULTS.server.start?.command, 'llama-server');
+    assert.ok(DEFAULTS.server.start?.args.includes('unsloth/Qwen4-35B-A3B-GGUF:UD-Q6_K_XL'));
+    assert.ok(DEFAULTS.server.start?.args.includes('--jinja'), 'without --jinja the model does not call tools');
+  });
+
+  it('lets the person start the server themselves', () => {
+    assert.equal(parseConfig({ server: { start: null } }).server.start, null);
+  });
+
+  it('refuses a key it does not know and a value of another type, naming its path', () => {
+    assert.throws(() => parseConfig({ server: { adress: 'x' } }, 'local.json'), /local\.json: server\.adress is not a key/);
+    assert.throws(() => parseConfig({ timeoutMinutes: '45' }), /timeoutMinutes must be a number/);
+    assert.throws(() => parseConfig({ timeoutMinutes: 0 }), /timeoutMinutes must be more than 0/);
+    assert.throws(() => parseConfig({ harness: { args: [1] } }), /harness\.args must be a list of strings/);
+  });
+
+  it('ignores the notes', () => {
+    assert.equal(parseConfig({ $comment: 'mine', $schema: 'x' }).model, DEFAULTS.model);
+  });
+});
+
+describe('the server', () => {
+  it('starts in the background, answers, and stops', async () => {
+    const config = await configWith('edit');
+    assert.equal(await ping(config.server.url), null);
+    const started = await startServer(config, 50);
+    assert.equal(started.state, 'started');
+    assert.deepEqual(await ping(config.server.url), ['qwen4-q6']);
+    assert.match(await serverStatus(config), /started by delegate\.ts/);
+    assert.equal((await startServer(config, 50)).state, 'running');
+    assert.match(await stopServer(config), /stopped the server/);
+    assert.equal(await ping(config.server.url), null);
+    assert.match(readFileSync(path.join(config.stateDir, 'server.log'), 'utf8'), /loading qwen4-q6/);
+  });
+
+  it('reports a start that takes longer as still starting, not failed (a first start downloads the model)', async () => {
+    const config = await configWith('edit');
+    config.server.start!.args.push('3000');
+    config.server.startupMinutes = 0.005;
+    const result = await startServer(config, 50);
+    assert.equal(result.state, 'starting');
+    assert.match(result.state === 'starting' ? result.log : '', /loading/);
+  });
+
+  it('leaves running a server it did not start', async () => {
+    const config = await configWith('edit');
+    const other: LocalConfig = { ...config, stateDir: path.join(temp, 'someone-else') };
+    await startServer(other, 50);
+    after(() => stopServer(other));
+    assert.match(await stopServer(config), /not started by delegate\.ts: left running/);
+    assert.ok(await ping(config.server.url));
+  });
+
+  it('fails with the log when the server exits', async () => {
+    const config = await configWith('edit');
+    config.server.start = { command: process.execPath, args: ['-e', 'console.log("no such model"); process.exit(1)'] };
+    const result = await startServer(config, 50);
+    assert.equal(result.state, 'failed');
+    assert.match(result.state === 'failed' ? result.message : '', /no such model/);
+  });
+});
+
+describe('a round', () => {
+  const project = () => {
+    const { repo, commit } = repository(temp, `project-${Math.random().toString(36).slice(2)}`);
+    commit('main', 'a.txt', 'first line\n');
+    writeFileSync(path.join(repo, 'brief.md'), '# Change a.txt\n\nAdd a line and create new.txt.\n');
+    return repo;
+  };
+
+  it('runs the harness on the brief, starts the server, and records the diff, new files included', async () => {
+    const config = await configWith('edit');
+    const repo = project();
+    const result = await runRound(config, 'brief.md', 'phase1-r1', repo);
+    assert.equal(result.status, 'done');
+    const folder = path.join(repo, '.v2', 'delegate', 'phase1-r1');
+    assert.equal(readFileSync(path.join(folder, 'status'), 'utf8'), 'done\n');
+    const diff = readFileSync(path.join(folder, 'diff.patch'), 'utf8');
+    assert.match(diff, /\+changed by the round/);
+    assert.match(diff, /new\.txt/);
+    assert.doesNotMatch(diff, /\.v2\/delegate/, 'the records are not part of the diff');
+    assert.match(result.summary, /output tokens: 200/);
+    assert.match(result.summary, /done: changed a\.txt/);
+    assert.match(readFileSync(path.join(folder, 'output.log'), 'utf8'), /"model":"llamacpp\/qwen4-q6"/);
+    assert.ok(await ping(config.server.url), 'the server was started for the round');
+    assert.equal(sh(repo, 'rev-list', '--count', 'HEAD'), '1', 'a round never commits');
+  });
+
+  it('reports a harness that fails', async () => {
+    const config = await configWith('fail');
+    const result = await runRound(config, 'brief.md', 'r1', project());
+    assert.equal(result.status, 'failed');
+    assert.equal(result.exitCode, 3);
+    assert.match(result.summary, /cannot do it/);
+  });
+
+  it('stops a round over its time limit', async () => {
+    const config = await configWith('sleep', { timeoutMinutes: 0.01 });
+    const result = await runRound(config, 'brief.md', 'r1', project());
+    assert.equal(result.status, 'timeout');
+    assert.match(result.summary, /over 0\.01 minutes/);
+  });
+
+  it('stops before the harness when the server cannot start', async () => {
+    const config = await configWith('edit');
+    config.server.start = null;
+    const repo = project();
+    const result = await runRound(config, 'brief.md', 'r1', repo);
+    assert.equal(result.status, 'failed');
+    assert.match(result.summary, /nothing starts it|no command starts it/);
+    assert.ok(!existsSync(path.join(repo, 'new.txt')));
+  });
+
+  it('counts the output tokens a harness reports', () => {
+    assert.equal(tokensOf('{"tokens":{"input":5,"output":7}}\n{"tokens":{"output":3}}'), 10);
+    assert.equal(tokensOf('no json here'), null);
+  });
+});
+
+describe('check', () => {
+  it('passes when everything is there, with the server down but startable', async () => {
+    const config = await configWith('edit');
+    const lines = await check(config, project());
+    assert.deepEqual(lines.filter((line) => line.level === 'ERR'), []);
+    assert.ok(lines.some((line) => /a round starts it/.test(line.text)));
+  });
+
+  it('names each missing piece and what to do', async () => {
+    const config = await configWith('edit');
+    config.harness = { command: 'opencode-that-is-not-there', args: [], models: null };
+    config.server.start = { command: 'llama-server-that-is-not-there', args: [] };
+    const lines = await check(config, temp);
+    const errors = lines.filter((line) => line.level === 'ERR').map((line) => line.text);
+    assert.equal(errors.length, 2);
+    assert.match(errors[0], /harness opencode-that-is-not-there is not installed/);
+    assert.match(errors[1], /server down, and llama-server-that-is-not-there is not installed/);
+    assert.ok(lines.some((line) => line.level === 'WARN' && /git checkout/.test(line.text)));
+  });
+
+  it('finds a server answering with another model', async () => {
+    const config = await configWith('edit');
+    await startServer(config, 50);
+    config.server.model = 'qwen4';
+    const lines = await check(config, temp);
+    assert.ok(lines.some((line) => line.level === 'ERR' && /not qwen4/.test(line.text)));
+  });
+
+  const project = () => {
+    const { repo, commit } = repository(temp, `check-${Math.random().toString(36).slice(2)}`);
+    commit('main', 'a.txt', 'x\n');
+    return repo;
+  };
+});
+
+describe('setup', () => {
+  it('writes the configuration once, with the defaults', () => {
+    const file = path.join(temp, 'setup', 'local.json');
+    const first = setup(file, false);
+    assert.match(first[0], /written with the defaults/);
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(written.model, DEFAULTS.model);
+    assert.equal(written.stateDir, undefined, 'paths of the machine stay defaults');
+    assert.match(setup(file, false)[0], /kept/);
+    assert.ok(first.some((line) => /"baseURL": "http:\/\/127\.0\.0\.1:8080\/v1"/.test(line)));
+  });
+
+  it('adds the provider to opencode and keeps the rest of its file', async () => {
+    const config = await configWith('edit');
+    writeFileSync(
+      config.opencodeFile,
+      JSON.stringify({ theme: 'mine', provider: { anthropic: { x: 1 }, llamacpp: { models: { other: { name: 'other' } } } } }),
+    );
+    addToOpencode(config);
+    const file = JSON.parse(readFileSync(config.opencodeFile, 'utf8'));
+    assert.equal(file.theme, 'mine');
+    assert.deepEqual(file.provider.anthropic, { x: 1 });
+    assert.deepEqual(Object.keys(file.provider.llamacpp.models).sort(), ['other', 'qwen4-q6']);
+    assert.equal(file.provider.llamacpp.npm, '@ai-sdk/openai-compatible');
+  });
+
+  it('refuses a file with comments instead of losing them', async () => {
+    const config = await configWith('edit');
+    writeFileSync(config.opencodeFile, '{ // mine\n "theme": "x" }');
+    assert.throws(() => addToOpencode(config), /not plain JSON \(comments\?\)/);
+  });
+
+  it('needs a model as <provider>/<model>', () => {
+    assert.throws(() => opencodeProvider({ ...DEFAULTS, model: 'qwen4' }), /not <provider>\/<model>/);
+  });
+});
+
+describe('the command line', () => {
+  it('check exits 1 on a blocking problem and prints each line', async () => {
+    const config = await configWith('edit');
+    const file = path.join(temp, 'cli.json');
+    writeFileSync(file, JSON.stringify({ harness: { command: 'not-there', models: null }, server: { url: config.server.url, start: null } }));
+    let out = '';
+    let status = 0;
+    try {
+      execFileSync(process.execPath, [path.join(import.meta.dirname, 'delegate.ts'), 'check', `--config=${file}`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      status = (error as { status: number }).status;
+      out = (error as { stdout: string }).stdout;
+    }
+    assert.equal(status, 1);
+    assert.match(out, /^ERR  harness not-there is not installed/m);
+  });
+});
