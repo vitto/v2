@@ -210,11 +210,25 @@ export const windowOf = (config: LocalConfig): number | null => {
   return value > 0 ? value : null;
 };
 
-/**
- * The tokens of a step opencode may write, beside what it reads: its `limit.output`. opencode
- * compacts when what it reads would leave less than this, so 8192 of 65,536 compacts near 87%.
- */
+/** The tokens of a step opencode may write, beside what it reads: its `limit.output`. */
 export const OUTPUT_LIMIT = 8192;
+
+/**
+ * Where opencode compacts in a window: at half of it. opencode decides after each step, on what
+ * that step held, before the files the step read are added to the next request; one read adds up
+ * to 50 KB, some 25k tokens of dense text. A round of 2026-12-21 compacting near 87% went from a
+ * step of 42,976 tokens to a request of 68,519 the server refused; opencode compacted only after
+ * the error, and told the model to stop and ask when unsure, so the round ended on a question.
+ * Half the window leaves the other half to one more read and the reply.
+ */
+export const compactAt = (window: number): number => Math.floor(window / 2);
+
+/** The `limit` opencode is given for a window: it compacts at `input` less `output`. */
+export const opencodeLimitFor = (window: number): { context: number; input: number; output: number } => ({
+  context: window,
+  input: compactAt(window) + OUTPUT_LIMIT,
+  output: OUTPUT_LIMIT,
+});
 
 export interface ServerContext {
   /** The tokens one request can hold (llama-server's `n_ctx` of a slot). */
@@ -247,19 +261,25 @@ export interface RoundContext {
   /** The most tokens one step of the round held: what it read and wrote. */
   peak: number;
   steps: number;
-  /** Whether the harness compacted its conversation during the round. */
-  compacted: boolean;
+  /** The times the harness compacted its conversation during the round: how far the phase outgrew the window. */
+  compactions: number;
+  /** The tokens of a request the server refused as larger than its window (0 when it did not say); null when none was. */
+  overflow: number | null;
 }
 
 /**
  * The context a round used, from the steps opencode reports in its JSON lines (`tokens.total`, or
  * the sum of its parts). A compaction shows as an event that names it, or as a step that holds
- * less than half of the peak before it. Null when the harness reports no steps.
+ * less than half of the step before it; an overflow as opencode's `ContextOverflowError`. Null
+ * when the harness reports neither steps nor an overflow.
  */
 export const contextOf = (output: string): RoundContext | null => {
   let peak = 0;
   let steps = 0;
-  let compacted = false;
+  let events = 0;
+  let drops = 0;
+  let last = 0;
+  let overflow: number | null = null;
   for (const line of output.split('\n')) {
     let event: Record<string, unknown>;
     try {
@@ -268,7 +288,12 @@ export const contextOf = (output: string): RoundContext | null => {
       continue;
     }
     const part = (event.part ?? {}) as Record<string, unknown>;
-    if (/compact/i.test(`${event.type ?? ''} ${part.type ?? ''}`)) compacted = true;
+    if (/compact/i.test(`${event.type ?? ''} ${part.type ?? ''}`)) events++;
+    const error = (event.error ?? {}) as { name?: unknown; data?: { message?: unknown } };
+    if (error.name === 'ContextOverflowError') {
+      const size = /request \((\d+) tokens\)/.exec(String(error.data?.message ?? ''));
+      overflow = Math.max(overflow ?? 0, size ? Number(size[1]) : 0);
+    }
     const tokens = part.tokens as Record<string, unknown> | undefined;
     if (!tokens) continue;
     const cache = (tokens.cache ?? {}) as Record<string, unknown>;
@@ -278,10 +303,13 @@ export const contextOf = (output: string): RoundContext | null => {
       count(tokens.input) + count(tokens.output) + count(tokens.reasoning) + count(cache.read) + count(cache.write);
     if (!total) continue;
     steps++;
-    if (total < peak / 2) compacted = true;
+    if (total < last / 2) drops++;
+    last = total;
     peak = Math.max(peak, total);
   }
-  return steps ? { peak, steps, compacted } : null;
+  // a harness that names its compactions and whose steps drop with them counts each once
+  const compactions = Math.max(events, drops);
+  return steps || overflow !== null ? { peak, steps, compactions, overflow } : null;
 };
 
 interface ServerState {
@@ -508,7 +536,7 @@ export const runRound = async (
   const used = contextOf(output);
   const window = (await serverContext(config.server.url)).window ?? windowOf(config);
   const context = used
-    ? `context: peak ${used.peak.toLocaleString('en-US')}${window ? ` of ${window.toLocaleString('en-US')} tokens (${Math.round((used.peak / window) * 100)}%)` : ' tokens'} in ${used.steps} step${used.steps === 1 ? '' : 's'}${used.compacted ? ', compacted' : ''}`
+    ? `context: peak ${used.peak.toLocaleString('en-US')}${window ? ` of ${window.toLocaleString('en-US')} tokens (${Math.round((used.peak / window) * 100)}%)` : ' tokens'} in ${used.steps} step${used.steps === 1 ? '' : 's'}${used.overflow === null ? '' : `, overflowed${used.overflow ? ` (a request of ${used.overflow.toLocaleString('en-US')})` : ''}`}${used.compactions ? `, compacted ${used.compactions === 1 ? 'once' : `${used.compactions} times`}` : ''}`
     : 'context: not reported';
   const status = result.timedOut ? 'timeout' : result.code === 0 ? 'done' : 'failed';
   return finish(status, result.code, [
@@ -729,14 +757,19 @@ export const check = async (config: LocalConfig, cwd: string, file?: string): Pr
       );
     else say('OK', `context window: ${tokens(window)} tokens${trained}, one round at a time`);
     if (config.harness.command === 'opencode' || existsSync(config.opencodeFile)) {
-      const declared = opencodeWindow(config);
-      if (declared === window) say('OK', `${harness} compacts before ${tokens(window - OUTPUT_LIMIT)} tokens (limit.context ${tokens(window)})`);
+      const declared = opencodeLimit(config);
+      const wanted = opencodeLimitFor(window);
+      const at = compactAt(window);
+      if (declared?.context === wanted.context && declared.input === wanted.input)
+        say('OK', `${harness} compacts at ${tokens(at)} tokens, half the window: the other half takes one more read and the reply`);
       else
         say(
           'WARN',
-          declared === null
+          !declared?.context
             ? `${harness} does not know the window: a round that fills it fails instead of compacting`
-            : `${harness} thinks the window is ${tokens(declared)} tokens, the server gives ${tokens(window)}`,
+            : declared.context !== window
+              ? `${harness} thinks the window is ${tokens(declared.context)} tokens, the server gives ${tokens(window)}`
+              : `${harness} compacts at ${tokens((declared.input ?? window) - (declared.output ?? OUTPUT_LIMIT))} tokens, not at ${tokens(at)}: a large read can overflow the window, and a round that overflows ends on a question`,
           'node scripts/delegate.ts setup --opencode',
         );
     }
@@ -770,19 +803,23 @@ export const opencodeProvider = (config: LocalConfig): { id: string; block: Reco
       npm: '@ai-sdk/openai-compatible',
       name: `${id} (local)`,
       options: { baseURL: `${config.server.url.replace(/\/$/, '')}/v1` },
-      models: { [model]: { name: model, ...(window ? { limit: { context: window, output: OUTPUT_LIMIT } } : {}) } },
+      models: { [model]: { name: model, ...(window ? { limit: opencodeLimitFor(window) } : {}) } },
     },
   };
 };
 
-/** The window opencode's configuration gives the model of the configuration, or null when it gives none. */
-export const opencodeWindow = (config: LocalConfig): number | null => {
+/** The `limit` opencode's configuration gives the model of the configuration, or null when it gives none. */
+export const opencodeLimit = (
+  config: LocalConfig,
+): { context: number | null; input: number | null; output: number | null } | null => {
   const [id, ...rest] = config.model.split('/');
   try {
     const file = JSON.parse(readFileSync(config.opencodeFile, 'utf8')) as Record<string, unknown>;
-    const provider = ((file.provider ?? {}) as Record<string, { models?: Record<string, { limit?: { context?: unknown } }> }>)[id];
-    const context = provider?.models?.[rest.join('/')]?.limit?.context;
-    return typeof context === 'number' ? context : null;
+    const provider = ((file.provider ?? {}) as Record<string, { models?: Record<string, { limit?: Record<string, unknown> }> }>)[id];
+    const limit = provider?.models?.[rest.join('/')]?.limit;
+    if (!limit) return null;
+    const number = (value: unknown) => (typeof value === 'number' ? value : null);
+    return { context: number(limit.context), input: number(limit.input), output: number(limit.output) };
   } catch {
     return null;
   }

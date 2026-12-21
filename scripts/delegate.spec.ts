@@ -13,8 +13,8 @@ import {
   modelSource,
   nextStep,
   OUTPUT_LIMIT,
+  opencodeLimit,
   opencodeProvider,
-  opencodeWindow,
   parseConfig,
   ping,
   runRound,
@@ -158,17 +158,29 @@ describe('the context of a round', () => {
   const step = (total: number) => JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', tokens: { total, input: 10, output: 5 } } });
 
   it('is the peak of the steps opencode reports', () => {
-    assert.deepEqual(contextOf([step(12517), 'not json', step(30000), step(28000)].join('\n')), { peak: 30000, steps: 3, compacted: false });
+    assert.deepEqual(contextOf([step(12517), 'not json', step(30000), step(28000)].join('\n')), { peak: 30000, steps: 3, compactions: 0, overflow: null });
   });
 
   it('sums the parts when a step reports no total', () => {
     const line = JSON.stringify({ part: { tokens: { input: 100, output: 20, reasoning: 30, cache: { read: 1000, write: 50 } } } });
-    assert.deepEqual(contextOf(line), { peak: 1200, steps: 1, compacted: false });
+    assert.deepEqual(contextOf(line), { peak: 1200, steps: 1, compactions: 0, overflow: null });
   });
 
-  it('finds a compaction, by its event or by a step that holds less than half the peak', () => {
-    assert.equal(contextOf([step(50000), step(12000)].join('\n'))?.compacted, true);
-    assert.equal(contextOf([step(20000), JSON.stringify({ type: 'compaction' }), step(21000)].join('\n'))?.compacted, true);
+  it('finds a request the server refused as larger than the window, and its size', () => {
+    const refused = JSON.stringify({
+      type: 'error',
+      error: { name: 'ContextOverflowError', data: { message: 'request (68519 tokens) exceeds the available context size (65536 tokens), try increasing it' } },
+    });
+    assert.deepEqual(contextOf([step(42976), refused, step(5938)].join('\n')), { peak: 42976, steps: 2, compactions: 1, overflow: 68519 });
+    assert.deepEqual(contextOf(JSON.stringify({ type: 'error', error: { name: 'ContextOverflowError' } })), { peak: 0, steps: 0, compactions: 0, overflow: 0 });
+  });
+
+  it('counts the compactions, by their event or by a step that holds less than half the one before', () => {
+    assert.equal(contextOf([step(50000), step(12000)].join('\n'))?.compactions, 1);
+    assert.equal(contextOf([step(20000), JSON.stringify({ type: 'compaction' }), step(21000)].join('\n'))?.compactions, 1);
+    // the round of 2026-12-21 that read six files: four compactions, and steps that grow back after each
+    const round = [12849, 38482, 2794, 19351, 19825, 46020, 10202, 14508, 15345, 30666, 45969, 8349, 14196, 29478, 44691, 6497, 14055];
+    assert.deepEqual(contextOf(round.map(step).join('\n')), { peak: 46020, steps: 17, compactions: 4, overflow: null });
   });
 
   it('is not reported when the harness reports no steps', () => {
@@ -440,7 +452,7 @@ describe('check', () => {
       addToOpencode(config);
       const lines = await check(config, project());
       assert.ok(lines.some((line) => line.level === 'OK' && line.text === 'context window: 65,536 tokens of the 1,048,576 the model was trained on, one round at a time'));
-      assert.ok(lines.some((line) => line.level === 'OK' && /compacts before 57,344 tokens \(limit\.context 65,536\)/.test(line.text)));
+      assert.ok(lines.some((line) => line.level === 'OK' && /compacts at 32,768 tokens, half the window/.test(line.text)));
       assert.equal(nextStep(lines), 'nothing: a round can start');
     });
 
@@ -449,6 +461,15 @@ describe('check', () => {
       assert.ok(lines.some((line) => line.level === 'WARN' && /, shared by 4 slots$/.test(line.text)));
       const fix = lines.find((line) => /shared by/.test(line.text))?.fix;
       assert.equal(fix, 'give the window to one round: in /home/me/local.json, "-np", "1" in server.start.args, then node scripts/delegate.ts serve stop and serve start');
+    });
+
+    it('compacting later than half the window: next is setup', async () => {
+      const config = await up(1);
+      writeFileSync(config.opencodeFile, JSON.stringify({ provider: { llamacpp: { models: { 'qwen4-q6': { name: 'qwen4-q6', limit: { context: 65536, output: 8192 } } } } } }));
+      const lines = await check(config, project());
+      const line = lines.find((each) => /compacts at 57,344 tokens, not at 32,768/.test(each.text));
+      assert.equal(line?.level, 'WARN');
+      assert.equal(nextStep(lines), 'node scripts/delegate.ts setup --opencode');
     });
 
     it('unknown to opencode: a round would fail instead of compacting, and next is setup', async () => {
@@ -507,12 +528,15 @@ describe('setup', () => {
   });
 
   it('tells opencode the window the server is given, so it compacts instead of failing', async () => {
-    assert.deepEqual(opencodeProvider(DEFAULTS).block.models, { 'qwen4-q6': { name: 'qwen4-q6', limit: { context: 65536, output: OUTPUT_LIMIT } } });
+    // opencode compacts at input less output: half the window
+    assert.deepEqual(opencodeProvider(DEFAULTS).block.models, {
+      'qwen4-q6': { name: 'qwen4-q6', limit: { context: 65536, input: 32768 + OUTPUT_LIMIT, output: OUTPUT_LIMIT } },
+    });
     const config = await configWith('edit');
-    assert.equal(opencodeWindow(config), null, 'no file yet');
+    assert.equal(opencodeLimit(config), null, 'no file yet');
     config.server.start!.args.push('-c', '32768');
     addToOpencode(config);
-    assert.equal(opencodeWindow(config), 32768);
+    assert.deepEqual(opencodeLimit(config), { context: 32768, input: 16384 + OUTPUT_LIMIT, output: OUTPUT_LIMIT });
   });
 
   it('refuses a file with comments instead of losing them', async () => {
