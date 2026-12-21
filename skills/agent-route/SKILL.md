@@ -239,7 +239,8 @@ runs it **headless**, without an interface: it gets the brief, works, and exits.
    checks it, and "do not commit". Nothing it would have to guess from the plan: copy in what it
    needs. Never a secret, a key or an `.env`.
 4. **The round**: `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts run <brief> <phase>-r<round>`,
-   in the background, since a round can outlast a command (tens of minutes on a laptop). Read
+   in the background, since a round can outlast a command (tens of minutes on a laptop); it starts
+   the local model's server when it is down. Read
    its `status` from time to time; touch nothing in the folder while it runs. A round that
    loops - the output grows and no file changes, or the same error twice - is stopped and its
    phase made smaller.
@@ -265,7 +266,9 @@ runs it **headless**, without an interface: it gets the brief, works, and exits.
      (`/v2:decide`): split the phase, Claude writes it, or leave it.
 7. **The end**: the project's checks on the whole branch, then `.v2/delegate/REPORT.md` - the
    phases, the rounds of each, the tokens the local model wrote and the time it took (from the
-   summaries), what is still open - and three to five lines to the person. Pushing and the pull
+   summaries), what is still open - and three to five lines to the person. Then
+   `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts serve stop`: the model leaves the memory, and a
+   server the person started themselves is left running. Pushing and the pull
    request follow GOVERNANCE.md as for any work; the merge is the person's (rule 1).
 
 `.v2/delegate/` holds working files only: it goes in the project's `.gitignore`, added on the
