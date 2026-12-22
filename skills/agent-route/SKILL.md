@@ -67,7 +67,9 @@ Then one line, and stop: `route: <tier> -> <model>, effort <level> (auto | fixed
   it is, within step 3: one their plan does not cover still needs their yes to what it costs.
   Without one, it is chosen in step 2.
 - **`local`**, or a local model by name (`qwen`, `qwen4`), or "in locale": the work goes to the
-  local executor of step 7, when the machine has one; heavy work still asks first (step 2).
+  local executor of step 7, when the machine has one; heavy work still asks first (step 2). In a
+  project where it is not enabled, ask first whether to enable it there: the words may have been
+  meant for another project.
 - The same can come in words instead of arguments: "fallo con impegno alto", "usa haiku per
   questo".
 - What the person fixed holds for this piece of work only.
@@ -87,10 +89,10 @@ One tier per piece of work, by what it asks for, not by how long it is:
 
 Between two tiers, take the higher one: doing the work again costs more than the difference.
 
-**Local**, below light and standard, only on a machine with a local executor (step 7): work that
-ends in files and stands alone in a brief - code along a pattern the project has, its tests, its
-docs, mechanical changes across files. Not heavy work, and not work that leans on this
-conversation. Several phases of it, with Claude planning and reviewing each, are where local pays:
+**Local**, below light and standard, only in a project where the person enabled the local executor
+(step 7), and nowhere else, however well the work would fit: work that ends in files and stands
+alone in a brief - code along a pattern the project has, its tests, its docs, mechanical changes
+across files. Not heavy work, and not work that leans on this conversation. Several phases of it, with Claude planning and reviewing each, are where local pays:
 the local model writes most of the tokens, Claude reads a diff instead of writing it. A handful of
 lines is not: the brief and the review cost more than writing them here. Heavy work the person
 sends local: say in one line that it is heavy, and do it only on their yes.
@@ -157,8 +159,9 @@ conversation. Never take it for the one step 2 chose: nothing sets it by choosin
   one on the way back. The model of the session is the person's to choose, when they open it.
 - **Local** when step 2 found local work and `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts
   check` passes: the loop of step 7, here in the session, which plans and reviews. When the check
-  fails, the work goes on as if there were no local executor, with one line that says what the
-  check found and its `next:`.
+  says the local model `is not enabled` in this project, there is no local executor here: say
+  nothing of it and never propose it. When it fails for another reason, the work goes on without
+  it, with one line that says what the check found and its `next:`.
 - **Heavier than the session, and no subagent possible** (the host has none, or the work leans on
   the whole conversation): say it in one line before starting, in the person's language: heavy
   work, a session on <model> at effort <level> would do it better. Lighter work on a stronger
@@ -235,6 +238,16 @@ The terms, for the person: the **orchestrator** is the model that plans and revi
 this session); the **executor** is the model that writes (the local one); the **harness** is the
 program that gives the executor its tools - reading and writing files, running commands - and
 runs it **headless**, without an interface: it gets the brief, works, and exits.
+
+**Where it works** is the person's choice, project by project, and it is off until they make it:
+some projects stay on Claude alone.
+
+- `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts enable`, run in a project, turns it on there and
+  in its worktrees; `disable` turns it off. Only when the person asks for it by name ("abilita
+  qwen qui", "togli il modello locale da questo progetto"), never as the way out of a refusal.
+- The script holds the line, not this text: a round in any other project is refused before it
+  writes or starts anything. The list is `projects` in `~/.config/v2/local.json`, where a folder
+  that holds several projects counts for all of them.
 
 **Setting the machine up**, when the person asks for it ("prepara il modello locale", "configura
 qwen"), or sends work local and the check fails: the steps are the check's, not this
