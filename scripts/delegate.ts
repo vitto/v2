@@ -34,6 +34,7 @@
   tools that write code. The model gets the brief and nothing else: not the person's Claude skills,
   no CLAUDE.md or AGENTS.md, theirs or the project's, which opencode loads by itself. It is given to
   the round alone, never written in the person's opencode; args that name an `--agent` turn it off.
+  opencode 1 and 2 are both supported: the round asks opencode its version (#110).
 */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
@@ -148,14 +149,10 @@ export const DEFAULTS: LocalConfig = {
   opencodeFile: path.join(home, '.config', 'opencode', 'opencode.json'),
 };
 
-/**
- * The command that installs a program the defaults use, for `setup` and `check`. opencode is given
- * its version: on 2026-12-22 its installer brings opencode 2, whose configuration and permissions
- * have other names, and the rounds were tried with 1.17.18 alone (#105).
- */
+/** The command that installs a program the defaults use, for `setup` and `check`. */
 const INSTALL: Record<string, string> = {
   node: 'brew install node',
-  opencode: 'curl -fsSL https://opencode.ai/install | bash -s -- --version 1.17.18',
+  opencode: 'curl -fsSL https://opencode.ai/install | bash',
   'llama-server': 'brew install llama.cpp',
   ollama: 'brew install ollama',
 };
@@ -222,6 +219,14 @@ export const found = (command: string): boolean =>
   command.includes(path.sep)
     ? existsSync(command)
     : spawnSync('sh', ['-c', 'command -v "$1"', 'sh', command], { stdio: 'ignore' }).status === 0;
+
+/** The version of a program that answers `--version` with it, as opencode does (`1.17.18`, `opencode v2.6.6`); null when it does not. */
+export const versionOf = (command: string): string | null => {
+  const asked = spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 30_000 });
+  return /\d+\.\d+\.\d+/.exec(asked.stdout ?? '')?.[0] ?? null;
+};
+
+const majorOf = (version: string | null): number | null => (version ? Number(version.split('.')[0]) : null);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -373,12 +378,20 @@ export interface RoundContext {
   cut: boolean;
 }
 
+/** The error of a line opencode prints: `name` and `data.message` in opencode 1, `type` and `message` in opencode 2. */
+const errorOf = (event: Record<string, unknown>): { name: string; message: string } | null => {
+  if (!isObject(event.error)) return null;
+  const { name, type, data, message } = event.error;
+  return { name: String(name ?? type ?? 'unknown'), message: String((isObject(data) ? data.message : message) ?? '') };
+};
+
 /**
  * The context a round used, from the steps opencode reports in its JSON lines (`tokens.total`, or
  * the sum of its parts). A compaction shows as an event that names it, or as a step that holds
- * less than half of the step before it; an overflow as opencode's `ContextOverflowError`; a cut
- * as a last step whose reason is `length`. Null when the harness reports neither steps nor an
- * overflow.
+ * less than half of the step before it; an overflow as opencode's `ContextOverflowError`, or in
+ * opencode 2, which has no name for it, as the words of the server (one it recovers from by
+ * compacting is not reported); a cut as a last step whose reason is `length`. Null when the harness
+ * reports neither steps nor an overflow.
  */
 export const contextOf = (output: string): RoundContext | null => {
   let peak = 0;
@@ -398,9 +411,9 @@ export const contextOf = (output: string): RoundContext | null => {
     }
     const part = (event.part ?? {}) as Record<string, unknown>;
     if (/compact/i.test(`${event.type ?? ''} ${part.type ?? ''}`)) events++;
-    const error = (event.error ?? {}) as { name?: unknown; data?: { message?: unknown } };
-    if (error.name === 'ContextOverflowError') {
-      const size = /request \((\d+) tokens\)/.exec(String(error.data?.message ?? ''));
+    const error = errorOf(event);
+    if (error && (error.name === 'ContextOverflowError' || /exceeds the available context size/.test(error.message))) {
+      const size = /request \((\d+) tokens\)/.exec(error.message);
       overflow = Math.max(overflow ?? 0, size ? Number(size[1]) : 0);
     }
     const tokens = part.tokens as Record<string, unknown> | undefined;
@@ -605,10 +618,9 @@ export const lastWords = (output: string): string => {
     if (!isObject(event)) continue;
     const text = isObject(event.part) ? event.part.text : undefined;
     if (event.type === 'text' && typeof text === 'string' && text.trim()) said = text.trim();
-    if (event.type === 'error' && isObject(event.error)) {
-      const data = isObject(event.error.data) ? event.error.data : {};
-      errors.push(`error: ${String(event.error.name ?? 'unknown')}${data.message ? `: ${String(data.message)}` : ''}`);
-    }
+    // opencode 2 says so when it tries a request again, as with a server that does not answer
+    const error = event.type === 'error' || event.type === 'retry' ? errorOf(event) : null;
+    if (error) errors.push(`error: ${error.name}${error.message ? `: ${error.message}` : ''}`);
   }
   const words = [...new Set(errors), ...plain.slice(-40), said].filter(Boolean).join('\n');
   return words.length > LAST_WORDS ? `[...] ${words.slice(-LAST_WORDS)}` : words || '(nothing)';
@@ -648,6 +660,32 @@ const NOT_FOR_THE_MODEL = ['*AGENTS.md', '*CLAUDE.md', '*.v2/*'];
 
 const BRIEF_ONLY = pathToFileURL(path.join(import.meta.dirname, 'lib', 'opencode-brief-only.ts')).href;
 
+/** The plugin of a round on opencode 2, which takes a folder. */
+const ROUND_2 = path.join(import.meta.dirname, 'lib', 'opencode-2-round');
+
+/**
+ * What opencode 2 allows and opencode 1 did not: files outside the project, which it reads and
+ * writes unasked, and tools a round has no use for. Two folders outside stay open, the ones
+ * opencode itself sends the model to: the whole of a long output, and its temporary files.
+ */
+const deniedIn2 = (env: NodeJS.ProcessEnv): Record<string, unknown> => ({
+  question: 'deny',
+  websearch: 'deny',
+  execute: 'deny',
+  external_directory: {
+    '*': 'deny',
+    [path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'opencode', 'shell', '*')]: 'allow',
+    [path.join(realFolder(os.tmpdir()), 'opencode', '*')]: 'allow',
+  },
+});
+
+/**
+ * opencode 2 works through a server in the background, when one is up, with the environment that
+ * server was started with: the agent of a round would not be there. And `opencode models` starts
+ * one. This gives the command a server of its own, which ends with it.
+ */
+const OWN_SERVER = '--standalone';
+
 const isOpencode = (config: LocalConfig): boolean => path.basename(config.harness.command) === 'opencode';
 
 /**
@@ -659,11 +697,17 @@ const isOpencode = (config: LocalConfig): boolean => path.basename(config.harnes
  * it comes in: at the start (OPENCODE_DISABLE_PROJECT_CONFIG), beside a file read in its folder (the
  * plugin), and opened by the model (the permissions). Null for another harness, or when its args
  * name an agent of the person's.
+ *
+ * opencode 2 reads the same agent and the same variables, and needs more (tried with 2.6.6, #110):
+ * a server of its own, more denied, a plugin of its shape, and where to compact. It keeps 16,000
+ * tokens free under `limit.input`, not `limit.output`, so it is told the same half of the window;
+ * and it writes the summary ahead of time, beside the round, on a server that serves one request.
  */
 export const leanOpencode = (
   config: LocalConfig,
   label: string,
   env: NodeJS.ProcessEnv = process.env,
+  version: string | null = isOpencode(config) ? versionOf(config.harness.command) : null,
 ): { args: string[]; env: NodeJS.ProcessEnv } | null => {
   if (!isOpencode(config) || config.harness.args.some((arg) => /^--agent(=|$)/.test(arg))) return null;
   let own: Record<string, unknown> = {};
@@ -673,6 +717,8 @@ export const leanOpencode = (
   } catch {
     // opencode would refuse it too: the round goes without it
   }
+  const second = (majorOf(version) ?? 1) >= 2;
+  const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   const agent = {
     mode: 'primary',
     prompt: LEAN_PROMPT,
@@ -684,18 +730,28 @@ export const leanOpencode = (
         ...['AGENTS.md', 'CLAUDE.md', '.v2'].map((name) => [`*${name}*`, 'deny']),
         ...GIT_DENIED.map((command) => [`git ${command}*`, 'deny']),
       ]),
+      ...(second ? deniedIn2(env) : {}),
     },
   };
   return {
     // a title spares the request opencode makes to find one
-    args: ['--agent', 'v2-local', '--title', label],
+    args: [...(second && !config.harness.args.includes(OWN_SERVER) ? [OWN_SERVER] : []), '--agent', 'v2-local', '--title', label],
     env: {
       ...env,
       OPENCODE_DISABLE_CLAUDE_CODE: '1',
       OPENCODE_DISABLE_PROJECT_CONFIG: '1',
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         ...own,
-        plugin: [...(Array.isArray(own.plugin) ? (own.plugin as unknown[]) : []), BRIEF_ONLY],
+        ...(second
+          ? {
+              plugins: [...listOf(own.plugins), { package: ROUND_2, options: config.sampling }],
+              compaction: {
+                ...(isObject(own.compaction) ? own.compaction : {}),
+                buffer: opencodeLimit(config)?.output ?? OUTPUT_LIMIT,
+                background: false,
+              },
+            }
+          : { plugin: [...listOf(own.plugin), BRIEF_ONLY] }),
         agent: { ...(isObject(own.agent) ? own.agent : {}), 'v2-local': agent },
       }),
     },
@@ -956,7 +1012,11 @@ export const check = async (config: LocalConfig, cwd: string, file?: string): Pr
 
   const harness = config.harness.command;
   const hasHarness = found(harness);
-  if (hasHarness) say('OK', `harness: ${harness}`);
+  const version = hasHarness && isOpencode(config) ? versionOf(harness) : null;
+  const release = majorOf(version) ?? 1;
+  if (hasHarness && release > 2)
+    say('WARN', `harness: ${harness} ${version}: the rounds were tried with opencode 1 and 2, not with this one`);
+  else if (hasHarness) say('OK', `harness: ${harness}${version ? ` ${version}` : ''}`);
   else say('ERR', `harness ${harness} is not installed${install(harness) ? `: ${install(harness)}` : ''}`, install(harness));
 
   const models = await ping(config.server.url);
@@ -979,7 +1039,8 @@ export const check = async (config: LocalConfig, cwd: string, file?: string): Pr
   }
 
   if (hasHarness && config.harness.models) {
-    const listed = spawnSync(harness, config.harness.models, { encoding: 'utf8', timeout: 30_000 });
+    const asked = [...config.harness.models, ...(release >= 2 ? [OWN_SERVER] : [])];
+    const listed = spawnSync(harness, asked, { encoding: 'utf8', timeout: 30_000 });
     if (listed.status === 0 && listed.stdout.split('\n').some((line) => line.trim() === config.model))
       say('OK', `${harness} sees ${config.model}`);
     else say('ERR', `${harness} does not see ${config.model}: node scripts/delegate.ts setup --opencode`, 'node scripts/delegate.ts setup --opencode');
