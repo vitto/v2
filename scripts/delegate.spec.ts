@@ -12,6 +12,7 @@ import {
   isEnabled,
   setEnabled,
   loadConfig,
+  lastWords,
   leanOpencode,
   modelInCache,
   modelSource,
@@ -66,6 +67,7 @@ const fakeHarness = path.join(temp, 'fake-harness.mjs');
 writeFileSync(
   fakeHarness,
   `import { writeFileSync, appendFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 const [mode, model, brief] = process.argv.slice(2);
 if (mode === 'models') { console.log('llamacpp/qwen4-q6'); process.exit(0); }
 console.log(JSON.stringify({ type: 'start', model, brief: brief.slice(0, 20) }));
@@ -77,6 +79,10 @@ if (mode === 'edit') {
   step(12600, 900, 120);
   step(13100, 300, 80);
   console.log('done: changed a.txt, created new.txt');
+} else if (mode === 'talk') { console.log(JSON.stringify({ type: 'text', part: { text: 'Which file do you mean?' } })); }
+else if (mode === 'commit') {
+  appendFileSync('a.txt', 'committed by the round\\n');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'mine']);
 } else if (mode === 'cut') {
   console.log(JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', reason: 'length', tokens: { total: 21506, output: 8192 } } }));
 } else if (mode === 'fail') { console.log('cannot do it'); process.exit(3); }
@@ -376,6 +382,36 @@ describe('a round', () => {
     assert.match(result.summary, /^status: failed \(its last step was cut at the output limit, before it finished\)$/m);
   });
 
+  it('fails a round that changed nothing, also when an earlier round left its changes there', async () => {
+    const repo = project();
+    await runRound(await configWith('edit'), 'brief.md', 'r1', repo);
+    const result = await runRound(await configWith('talk'), 'brief.md', 'r2', repo);
+    assert.equal(result.exitCode, 0);
+    assert.match(result.summary, /^status: failed \(it ended without changing any file\)$/m);
+    assert.match(result.summary, /Which file do you mean\?$/);
+  });
+
+  it('keeps in the diff what a model commits in spite of its brief, and says so', async () => {
+    const result = await runRound(await configWith('commit'), 'brief.md', 'r1', project());
+    assert.equal(result.status, 'done');
+    assert.match(result.summary, /^HEAD moved during the round/m);
+    assert.match(readFileSync(path.join(result.folder, 'diff.patch'), 'utf8'), /^\+committed by the round$/m);
+  });
+
+  it('gives Claude the last words of the model, not the files opencode printed', () => {
+    const line = (event: object) => JSON.stringify(event);
+    const output = [
+      line({ type: 'text', part: { text: 'I start.' } }),
+      line({ type: 'tool_use', part: { state: { output: 'x'.repeat(200_000) } } }),
+      line({ type: 'error', error: { name: 'ContextOverflowError', data: { message: 'request (68519 tokens) too large' } } }),
+      line({ type: 'text', part: { text: 'Done: 8 tests pass.' } }),
+    ].join('\n');
+    assert.equal(lastWords(output), 'error: ContextOverflowError: request (68519 tokens) too large\nDone: 8 tests pass.');
+    assert.equal(lastWords('plain\nlines\n'), 'plain\nlines');
+    assert.equal(lastWords(''), '(nothing)');
+    assert.ok(lastWords('y'.repeat(50_000)).length < 4_100);
+  });
+
   it('runs opencode lean: its own agent, without the Claude skills and CLAUDE.md, for the round alone', async () => {
     const bin = path.join(temp, 'bin');
     mkdirSync(bin, { recursive: true });
@@ -399,8 +435,13 @@ describe('a round', () => {
       todowrite: 'deny',
       webfetch: 'deny',
       skill: 'deny',
-      read: { '*AGENTS.md': 'deny', '*CLAUDE.md': 'deny' },
-      bash: { '*AGENTS.md*': 'deny', '*CLAUDE.md*': 'deny' },
+      read: { '*AGENTS.md': 'deny', '*CLAUDE.md': 'deny', '*.v2/*': 'deny' },
+      bash: {
+        '*AGENTS.md*': 'deny',
+        '*CLAUDE.md*': 'deny',
+        '*.v2*': 'deny',
+        ...Object.fromEntries(['commit', 'push', 'reset', 'checkout', 'switch', 'restore', 'stash', 'clean'].map((c) => [`git ${c}*`, 'deny'])),
+      },
     });
     assert.match(JSON.parse(content).plugin[0], /^file:.*opencode-brief-only\.ts$/);
     assert.equal(agent.top_p, 0.95);

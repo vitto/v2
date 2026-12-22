@@ -577,6 +577,39 @@ export const tokensOf = (output: string): number | null => {
   return counts.length ? counts.reduce((a, b) => a + b, 0) : null;
 };
 
+/** The most of a harness's own words a summary carries: Claude reads it after every round. */
+const LAST_WORDS = 4000;
+
+/**
+ * What the model said at the end and the errors of the harness, for the summary. opencode prints a
+ * JSON line for each thing it does, the files it read included: the last 40 of them were 120,000
+ * tokens in a round that read large files, all for Claude to pay. The lines that are not JSON (a
+ * harness that prints plain text, or an error before it starts) give the last 40.
+ */
+export const lastWords = (output: string): string => {
+  const errors: string[] = [];
+  const plain: string[] = [];
+  let said = '';
+  for (const line of output.split('\n')) {
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      if (line.trim()) plain.push(line);
+      continue;
+    }
+    if (!isObject(event)) continue;
+    const text = isObject(event.part) ? event.part.text : undefined;
+    if (event.type === 'text' && typeof text === 'string' && text.trim()) said = text.trim();
+    if (event.type === 'error' && isObject(event.error)) {
+      const data = isObject(event.error.data) ? event.error.data : {};
+      errors.push(`error: ${String(event.error.name ?? 'unknown')}${data.message ? `: ${String(data.message)}` : ''}`);
+    }
+  }
+  const words = [...new Set(errors), ...plain.slice(-40), said].filter(Boolean).join('\n');
+  return words.length > LAST_WORDS ? `[...] ${words.slice(-LAST_WORDS)}` : words || '(nothing)';
+};
+
 const duration = (ms: number): string => `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
 
 export interface RunResult {
@@ -591,7 +624,7 @@ export interface RunResult {
  * carries out a brief. Nobody is there to answer, and a model told to ask when unsure stops.
  */
 const LEAN_PROMPT = `You are a coding agent. You carry out the brief in the user message, in the current folder, with the tools you have.
-The brief is all the instructions there are: never open AGENTS.md, CLAUDE.md or other instructions for agents.
+The brief is all the instructions there are: never open AGENTS.md, CLAUDE.md or other instructions for agents, nor the folder .v2.
 Read a file before you edit it. Change only the files the brief names, and follow the style of the code around your change.
 Run the command the brief gives to check your work, and fix what fails.
 Nobody answers questions: when something is unclear, take the simplest reading of the brief and say so at the end.
@@ -600,8 +633,14 @@ Never commit. End with one short paragraph: what you changed and what the check 
 /** The tools of opencode a round has no use for: Claude plans, splits the work and reads the web. */
 const LEAN_DENIED = ['task', 'todowrite', 'webfetch', 'skill'];
 
-/** The instructions for other agents, which a round does not open; the rest of what opencode allows or denies stays. */
-const INSTRUCTIONS = ['AGENTS.md', 'CLAUDE.md'];
+/** The history and the changes waiting for review are Claude's: a round neither commits nor throws anything away. */
+const GIT_DENIED = ['commit', 'push', 'reset', 'checkout', 'switch', 'restore', 'stash', 'clean'];
+
+/**
+ * What a round does not open: the instructions for other agents, and `.v2`, where the plan and the
+ * rounds before are. The rest of what opencode allows or denies stays.
+ */
+const NOT_FOR_THE_MODEL = ['*AGENTS.md', '*CLAUDE.md', '*.v2/*'];
 
 const BRIEF_ONLY = pathToFileURL(path.join(import.meta.dirname, 'lib', 'opencode-brief-only.ts')).href;
 
@@ -636,8 +675,11 @@ export const leanOpencode = (
     ...config.sampling,
     permission: {
       ...Object.fromEntries(LEAN_DENIED.map((tool) => [tool, 'deny'])),
-      read: Object.fromEntries(INSTRUCTIONS.map((name) => [`*${name}`, 'deny'])),
-      bash: Object.fromEntries(INSTRUCTIONS.map((name) => [`*${name}*`, 'deny'])),
+      read: Object.fromEntries(NOT_FOR_THE_MODEL.map((pattern) => [pattern, 'deny'])),
+      bash: Object.fromEntries([
+        ...['AGENTS.md', 'CLAUDE.md', '.v2'].map((name) => [`*${name}*`, 'deny']),
+        ...GIT_DENIED.map((command) => [`git ${command}*`, 'deny']),
+      ]),
     },
   };
   return {
@@ -733,15 +775,20 @@ export const runRound = async (
     command: config.harness.command,
     args: [...config.harness.args.map((arg) => arg.replaceAll('{model}', config.model)), ...(lean?.args ?? []), brief],
   };
+  // new files in the diff, without staging them; against the commit the round started from, so
+  // what a model commits in spite of its brief is still in it
+  const base = git(root, ['rev-parse', '--verify', 'HEAD'], true);
+  const diffOf = (...options: string[]): string => git(root, ['diff', ...options, ...(base ? [base] : []), ...SCOPE], true) ?? '';
+  git(root, ['add', '--intent-to-add', ...SCOPE], true);
+  const before = diffOf();
   const begin = Date.now();
   const outFile = path.join(folder, 'output.log');
   const result = await runHarness(command, root, outFile, config.timeoutMinutes * 60_000, lean?.env);
   const elapsed = Date.now() - begin;
 
-  // new files in the diff, without staging them
   git(root, ['add', '--intent-to-add', ...SCOPE], true);
-  const diff = git(root, ['diff', ...SCOPE], true) ?? '';
-  const stat = git(root, ['diff', '--stat', ...SCOPE], true) ?? '';
+  const diff = diffOf();
+  const stat = diffOf('--stat');
   write('diff.patch', diff ? `${diff}\n` : '');
   write('diffstat.txt', stat ? `${stat}\n` : '');
   const output = existsSync(outFile) ? readFileSync(outFile, 'utf8') : '';
@@ -751,13 +798,22 @@ export const runRound = async (
   const context = used
     ? `context: peak ${used.peak.toLocaleString('en-US')}${window ? ` of ${window.toLocaleString('en-US')} tokens (${Math.round((used.peak / window) * 100)}%)` : ' tokens'} in ${used.steps} step${used.steps === 1 ? '' : 's'}${used.overflow === null ? '' : `, overflowed${used.overflow ? ` (a request of ${used.overflow.toLocaleString('en-US')})` : ''}`}${used.compactions ? `, compacted ${used.compactions === 1 ? 'once' : `${used.compactions} times`}` : ''}`
     : 'context: not reported';
-  // a round cut at its output limit exits 0, its work left in the middle
-  const cut = !result.timedOut && !!used?.cut;
-  const status = result.timedOut ? 'timeout' : result.code === 0 && !cut ? 'done' : 'failed';
+  // a harness exits 0 too when its last step was cut at the output limit, its work left in the
+  // middle, and when the model answered with a question or with code it never wrote in a file
+  const why = result.timedOut
+    ? `over ${config.timeoutMinutes} minutes`
+    : used?.cut
+      ? 'its last step was cut at the output limit, before it finished'
+      : result.code === 0 && diff === before
+        ? 'it ended without changing any file'
+        : null;
+  const status = result.timedOut ? 'timeout' : result.code === 0 && !why ? 'done' : 'failed';
+  const moved = base !== git(root, ['rev-parse', '--verify', 'HEAD'], true);
   return finish(status, result.code, [
     `label: ${label}`,
     `model: ${config.model}`,
-    `status: ${status}${result.timedOut ? ` (over ${config.timeoutMinutes} minutes)` : cut ? ' (its last step was cut at the output limit, before it finished)' : ''}`,
+    `status: ${status}${why ? ` (${why})` : ''}`,
+    ...(moved ? [`HEAD moved during the round, from ${base ?? 'nothing'}: the model committed or changed branch`] : []),
     `exit code: ${result.code ?? 'none'}${result.error ? ` (${result.error})` : ''}`,
     `duration: ${duration(elapsed)}`,
     `output tokens: ${tokens ?? 'not reported'}`,
@@ -765,8 +821,8 @@ export const runRound = async (
     context,
     '--- files changed ---',
     stat || '(none)',
-    '--- the last lines of the harness ---',
-    output.trimEnd().split('\n').slice(-40).join('\n'),
+    '--- what the model said at the end (the rest is in output.log) ---',
+    lastWords(output),
   ]);
 };
 
