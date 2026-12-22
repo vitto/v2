@@ -1,6 +1,6 @@
 ---
 name: agent-route
-description: 'Picks the model and the effort of a piece of work: a subagent, or a local model Claude drives and reviews; mid-conversation, continues in a new session. Use before starting or delegating work; in Italian "che modello usi", "impegno alto", "fallo con haiku", "fallo in locale", "risparmia token".'
+description: 'Picks the model and effort of a piece of work: a subagent, or a local model Claude reviews; mid-conversation, continues in a new session. Use before starting or delegating work; in Italian "che modello usi", "impegno alto", "fallo con haiku", "fallo in locale", "accendi qwen", "risparmia token".'
 argument-hint: "[auto | minimo | basso | medio | alto | massimo] [model | local] [the work]"
 ---
 
@@ -269,7 +269,7 @@ conversation's, so a new account or a new session finds them where they stopped.
 **The server** holds the model in memory, tens of gigabytes, so it is up only while there is work:
 
 - `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts serve start`, `serve stop`, `serve status`: also
-  when the person asks ("accendi il modello locale", "spegni qwen", "il server gira?"). A round
+  when the person asks ("accendi qwen", "spegni qwen", "il server gira?"). A round
   starts it by itself when it is down; the person sees it in a browser at the server's address
   (llama-server's own page), or in Activity Monitor as `llama-server`.
 - `serve stop` stops only a server the script started, and not one working on a request - a
