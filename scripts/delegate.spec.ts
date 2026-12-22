@@ -482,7 +482,7 @@ describe('a round', () => {
         '*AGENTS.md*': 'deny',
         '*CLAUDE.md*': 'deny',
         '*.v2*': 'deny',
-        ...Object.fromEntries(['commit', 'push', 'reset', 'checkout', 'switch', 'restore', 'stash', 'clean'].map((c) => [`git ${c}*`, 'deny'])),
+        ...Object.fromEntries(['commit', 'push', 'reset', 'checkout', 'switch', 'restore', 'stash', 'clean'].flatMap((c) => [`git ${c}*`, `git -* ${c}*`]).map((c) => [c, 'deny'])),
       },
     });
     assert.match(JSON.parse(content).plugin[0], /^file:.*opencode-brief-only\.ts$/);
@@ -504,6 +504,7 @@ describe('a round', () => {
     assert.match(prompt, /Nobody answers questions/);
     for (const tool of ['task', 'todowrite', 'webfetch', 'skill', 'question', 'websearch', 'execute']) assert.equal(permission[tool], 'deny', tool);
     assert.equal(permission.bash['git commit*'], 'deny');
+    assert.equal(permission.bash['git -* commit*'], 'deny', 'after an option of git too');
     // opencode 2 takes the last rule that matches: all closed first, then the two folders it sends the model to
     const outside = Object.entries(permission.external_directory);
     assert.deepEqual(outside[0], ['*', 'deny']);
@@ -570,6 +571,18 @@ describe('a round', () => {
     for (const args of [['run', '--agent', 'mine'], ['run', '--agent=mine']])
       assert.equal(leanOpencode({ ...DEFAULTS, harness: { ...DEFAULTS.harness, args } }, 'x', env, '1.17.18'), null);
     assert.equal(leanOpencode({ ...DEFAULTS, harness: { ...DEFAULTS.harness, command: 'aider' } }, 'x', env), null);
+  });
+
+  it('has opencode 1 send the temperature, on top of the provider the person gives', () => {
+    const provider = { other: { npm: 'x' }, llamacpp: { name: 'mine', models: { 'qwen4-q6': { name: 'q' }, small: {} } } };
+    const given = (version: string, env = {}) => JSON.parse(leanOpencode(DEFAULTS, 'x', env, version)!.env.OPENCODE_CONFIG_CONTENT!);
+    assert.deepEqual(given('1.17.18').provider, { llamacpp: { models: { 'qwen4-q6': { temperature: true } } } });
+    assert.deepEqual(given('1.17.18', { OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider }) }).provider, {
+      other: { npm: 'x' },
+      llamacpp: { name: 'mine', models: { 'qwen4-q6': { name: 'q', temperature: true }, small: {} } },
+    });
+    // the plugin sends it on opencode 2
+    assert.equal(given('2.6.6').provider, undefined);
   });
 
   it('reports a harness that fails', async () => {
@@ -878,6 +891,15 @@ describe('setup', () => {
     assert.equal(written.stateDir, undefined, 'paths of the machine stay defaults');
     assert.match(setup(file, false)[0], /kept/);
     assert.ok(first.some((line) => /"baseURL": "http:\/\/127\.0\.0\.1:8080\/v1"/.test(line)));
+  });
+
+  it('adds the provider to an opencode given with its path too', async () => {
+    const config = await configWith('edit');
+    const file = path.join(config.stateDir, 'local.json');
+    const harness = { command: fakeOpencode('2.6.6'), args: ['run'], models: ['models'] };
+    writeFileSync(file, JSON.stringify({ harness, opencodeFile: config.opencodeFile }));
+    assert.ok(setup(file, true).some((line) => line.startsWith(`${config.opencodeFile}: provider llamacpp`)));
+    assert.ok(JSON.parse(readFileSync(config.opencodeFile, 'utf8')).provider.llamacpp.models['qwen4-q6']);
   });
 
   it('adds the provider to opencode and keeps the rest of its file', async () => {

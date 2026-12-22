@@ -73,7 +73,7 @@ Nobody is there to answer a headless run, so opencode refuses by itself whatever
 | `read`, `edit` (which covers writing), `glob`, `grep`, `bash` | allowed, by opencode's defaults |
 | `.env` files | asked by opencode's defaults, so refused |
 | files outside the project (`external_directory`) | opencode 1 asks, so they are refused, those a command names included. opencode 2 allows them by default, so `v2-local` denies them to the tools that read, write and search, except in the two folders where opencode keeps long outputs and temporary files |
-| `git commit`, `push`, `reset`, `checkout`, `switch`, `restore`, `stash`, `clean` | denied by `v2-local`: the history and the changes waiting for review are Claude's |
+| `git commit`, `push`, `reset`, `checkout`, `switch`, `restore`, `stash`, `clean`, also after an option of git (`git -c … commit`) | denied by `v2-local`: the history and the changes waiting for review are Claude's |
 | subagents, to-do lists, the web, skills, and on opencode 2 questions and `execute` | denied by `v2-local`: they are Claude's part, or of no use to a round |
 
 - If your own `opencode.json` sets `edit` or `bash` to `ask`, a round cannot write or run its check: allow them there.
@@ -83,14 +83,14 @@ Nobody is there to answer a headless run, so opencode refuses by itself whatever
 
 ## The version of opencode
 
-The script asks opencode for its version at each round, and gives it what that version needs. Compared on 2026-12-22 against a stand-in server that records the requests, with 1.17.18 and 2.6.6; no round with the model has been run on opencode 2 yet.
+The script asks opencode for its version at each round, and gives it what that version needs. Compared on 2026-12-22 against a stand-in server that records the requests, with 1.17.18 and 2.6.6. One round with the model was then run on 2.6.6, on the maintainer's Mac: two functions with their tests, right at the first try, in 1m 47s and 7,784 tokens at the peak. A round that compacts has not been run with the model there.
 
 | | opencode 1 | opencode 2 |
 | --- | --- | --- |
 | Where a round runs | in its own process | in a server of its own (`--standalone`), which ends with it. Without it, opencode 2 uses the server it keeps in the background, which does not know the agent of the round |
 | The tools and the brief | the same six tools, the brief alone | the same, through the plugin |
 | Compaction | at half the window, from `limit` | at the same point, from `compaction.buffer`: by itself opencode 2 keeps 16,000 tokens free and would compact at about 25,000 |
-| Sampling (`temperature`, `top_p`) | `top_p` is sent, `temperature` is not | both are sent, by the plugin |
+| Sampling (`temperature`, `top_p`) | both are sent, from the agent; the model is declared to take a temperature, or opencode 1 leaves it out | both are sent, by the plugin |
 | A request larger than the window | an error in the summary | when it can, opencode 2 compacts and goes on, and only the smaller step after it shows |
 
 The check says the version it found, and warns of one after 2, which has not been tried.
