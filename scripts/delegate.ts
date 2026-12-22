@@ -649,7 +649,10 @@ Never commit. End with one short paragraph: what you changed and what the check 
 /** The tools of opencode a round has no use for: Claude plans, splits the work and reads the web. */
 const LEAN_DENIED = ['task', 'todowrite', 'webfetch', 'skill'];
 
-/** The history and the changes waiting for review are Claude's: a round neither commits nor throws anything away. */
+/**
+ * The history and the changes waiting for review are Claude's: a round neither commits nor throws
+ * anything away. Each is denied after an option of git too (`git -c user.name=a commit`, #112).
+ */
 const GIT_DENIED = ['commit', 'push', 'reset', 'checkout', 'switch', 'restore', 'stash', 'clean'];
 
 /**
@@ -685,6 +688,23 @@ const deniedIn2 = (env: NodeJS.ProcessEnv): Record<string, unknown> => ({
  * one. This gives the command a server of its own, which ends with it.
  */
 const OWN_SERVER = '--standalone';
+
+/**
+ * opencode 1 sends the temperature only to a model declared to take one, and says nothing when it
+ * does not (#112). Declared for the round, on top of the provider in the person's opencode.
+ */
+const withTemperature = (config: LocalConfig, providers: unknown): Record<string, unknown> => {
+  const [id, ...rest] = config.model.split('/');
+  const at = (value: unknown, key: string): Record<string, unknown> =>
+    isObject(value) && isObject(value[key]) ? (value[key] as Record<string, unknown>) : {};
+  const provider = at(providers, id);
+  const models = at(provider, 'models');
+  const model = rest.join('/');
+  return {
+    ...(isObject(providers) ? providers : {}),
+    [id]: { ...provider, models: { ...models, [model]: { ...at(models, model), temperature: true } } },
+  };
+};
 
 const isOpencode = (config: LocalConfig): boolean => path.basename(config.harness.command) === 'opencode';
 
@@ -728,7 +748,7 @@ export const leanOpencode = (
       read: Object.fromEntries(NOT_FOR_THE_MODEL.map((pattern) => [pattern, 'deny'])),
       bash: Object.fromEntries([
         ...['AGENTS.md', 'CLAUDE.md', '.v2'].map((name) => [`*${name}*`, 'deny']),
-        ...GIT_DENIED.map((command) => [`git ${command}*`, 'deny']),
+        ...GIT_DENIED.flatMap((command) => [`git ${command}*`, `git -* ${command}*`]).map((pattern) => [pattern, 'deny']),
       ]),
       ...(second ? deniedIn2(env) : {}),
     },
@@ -751,7 +771,7 @@ export const leanOpencode = (
                 background: false,
               },
             }
-          : { plugin: [...listOf(own.plugin), BRIEF_ONLY] }),
+          : { plugin: [...listOf(own.plugin), BRIEF_ONLY], provider: withTemperature(config, own.provider) }),
         agent: { ...(isObject(own.agent) ? own.agent : {}), 'v2-local': agent },
       }),
     },
@@ -1220,7 +1240,7 @@ export const setup = (file: string, withOpencode: boolean): string[] => {
   const config = loadConfig(file);
   for (const command of [config.harness.command, config.server.start?.command].filter((c): c is string => !!c))
     out.push(found(command) ? `OK   ${command}` : `ERR  ${command} is not installed${INSTALL[command] ? `: ${INSTALL[command]}` : ''}`);
-  if (config.harness.command === 'opencode') {
+  if (isOpencode(config)) {
     if (withOpencode) out.push(addToOpencode(config));
     else {
       const { id, block } = opencodeProvider(config);
