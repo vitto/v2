@@ -322,11 +322,16 @@ conversation's, so a new account or a new session finds them where they stopped.
    file (`cp`), changed where they differ: writing it again costs Claude's tokens each time.
 4. **The round**: `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts run <brief> <phase>-r<round>`,
    in the background, since a round can outlast a command (tens of minutes on a laptop); it starts
-   the local model's server when it is down. Read
-   its `status` from time to time; touch nothing in the folder while it runs. A round that
-   loops - the output grows and no file changes, or the same error twice - is stopped and its
-   phase made smaller. A round that overflowed is a phase too big: split it. A round cut at the
-   output limit: run the check first, and when the cap is there, ask for less code in one phase.
+   the local model's server when it is down. Read its `status` from time to time, never its
+   `output.log` whole: it holds every file the model read, tens of thousands of tokens
+   (`tail -c 2000` when a round looks stuck). Touch nothing in the folder while it runs.
+   - A round that loops - the output grows and no file changes, or the same error twice - is
+     stopped and its phase made smaller.
+   - One that overflowed is a phase too big: split it.
+   - One cut at the output limit: run the check first, and when the cap is there, ask for less
+     code in one phase.
+   - One that `ended without changing any file` asked a question or answered with code in its
+     message: its last words are in the summary, and the next brief says what was unclear.
 5. **The review**, on `diff.patch` and `summary.txt` of the round:
    - the context: a round that compacted is read against every line of its brief, since what it
      dropped is where it goes wrong; over 70% of the window, or compacted, the next phases are
