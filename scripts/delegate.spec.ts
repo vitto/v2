@@ -9,6 +9,9 @@ import {
   addToOpencode,
   check,
   contextOf,
+  isEnabled,
+  setEnabled,
+  loadConfig,
   leanOpencode,
   modelInCache,
   modelSource,
@@ -94,6 +97,7 @@ const configWith = async (mode: string, over: Partial<LocalConfig> = {}): Promis
   const name = `state-${port}`;
   const config: LocalConfig = {
     ...DEFAULTS,
+    projects: [temp],
     harness: { command: process.execPath, args: [fakeHarness, mode, '{model}'], models: [fakeHarness, 'models'] },
     server: {
       url: `http://127.0.0.1:${port}`,
@@ -436,6 +440,52 @@ describe('a round', () => {
   });
 });
 
+describe('the projects', () => {
+  const project = () => {
+    const { repo, commit } = repository(temp, `enabled-${Math.random().toString(36).slice(2)}`);
+    commit('main', 'a.txt', 'x\n');
+    writeFileSync(path.join(repo, 'brief.md'), 'Change a.txt\n');
+    return repo;
+  };
+
+  it('is off everywhere by default: a round is refused before anything is written or started', async () => {
+    assert.deepEqual(DEFAULTS.projects, []);
+    const config = await configWith('edit', { projects: [] });
+    const repo = project();
+    await assert.rejects(runRound(config, 'brief.md', 'r1', repo), /the local model is not enabled in .*enabled-/);
+    assert.equal(existsSync(path.join(repo, '.v2')), false);
+    assert.match(await serverStatus(config), /^down/);
+    const line = (await check(config, repo)).at(-1);
+    assert.equal(line?.level, 'ERR');
+    assert.match(line?.fix ?? '', /^only if the person wants .*delegate\.ts enable$/);
+  });
+
+  it('is enabled and disabled one project at a time, its worktrees with it, the rest of the file kept', () => {
+    const file = path.join(temp, 'projects', 'local.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ $comment: 'mine', timeoutMinutes: 20 }));
+    const [mine, other] = [project(), project()];
+    const tree = `${mine}-tree`;
+    execFileSync('git', ['-C', mine, 'worktree', 'add', '-q', '-b', 'side', tree]);
+    assert.match(setEnabled(file, tree, true), /may work in .*enabled-/);
+    assert.match(setEnabled(file, mine, true), /already enabled/);
+    const config = loadConfig(file);
+    assert.deepEqual([mine, tree, other].map((folder) => isEnabled(config, folder)), [true, true, false]);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8'))), ['$comment', 'timeoutMinutes', 'projects']);
+    assert.match(setEnabled(file, mine, false), /no longer works in/);
+    assert.equal(isEnabled(loadConfig(file), tree), false);
+  });
+
+  it('takes a folder that holds several projects, and not one whose name only starts the same', () => {
+    const repo = project();
+    assert.equal(isEnabled({ ...DEFAULTS, projects: [path.dirname(repo)] }, repo), true);
+    assert.equal(isEnabled({ ...DEFAULTS, projects: [repo.slice(0, -2)] }, repo), false);
+    const file = path.join(temp, 'above.json');
+    writeFileSync(file, JSON.stringify({ projects: [path.dirname(repo)] }));
+    assert.throws(() => setEnabled(file, repo, false), /is enabled through/);
+  });
+});
+
 describe('check', () => {
   it('passes when everything is there, with the server down but startable', async () => {
     const config = await configWith('edit');
@@ -677,6 +727,7 @@ describe('the command line', () => {
     let status = 0;
     try {
       execFileSync(process.execPath, [path.join(import.meta.dirname, 'delegate.ts'), 'check', `--config=${file}`], {
+        cwd: temp,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });

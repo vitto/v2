@@ -7,6 +7,11 @@
     node scripts/delegate.ts serve start|stop|status   the server of the model
     node scripts/delegate.ts run <brief.md> [label]    one round on a brief, in the git checkout
     node scripts/delegate.ts check                     where this machine stands, and the next command
+    node scripts/delegate.ts enable|disable            the local model in this project, or not
+
+  The local model is off in every project until the person enables it there: a round outside the
+  `projects` of the configuration is refused, whoever asks for it, so the work of a project that
+  must stay on Claude cannot reach it by a wrong route.
 
   `check` is what a session reads to know the machine, with no conversation behind it: node, the
   computer, the harness, the server, the configuration, the model on the disk (complete, still
@@ -38,6 +43,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statfsSync,
   statSync,
@@ -54,6 +60,11 @@ export interface Command {
 }
 
 export interface LocalConfig {
+  /**
+   * The projects the local model may work in: the folder of each repository, or one that holds
+   * several. None by default.
+   */
+  projects: string[];
   /** The harness, run in the root of the checkout: `{model}` in its args is the model; the brief is added last. */
   harness: Command & {
     /** The args that list the models the harness sees (`opencode models`); null skips that check. */
@@ -86,6 +97,7 @@ export interface LocalConfig {
 const home = os.homedir();
 
 export const DEFAULTS: LocalConfig = {
+  projects: [],
   harness: {
     command: 'opencode',
     args: ['run', '--model', '{model}', '--format', 'json'],
@@ -207,6 +219,51 @@ export const found = (command: string): boolean =>
     : spawnSync('sh', ['-c', 'command -v "$1"', 'sh', command], { stdio: 'ignore' }).status === 0;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------------------------------------
+// The projects
+
+const realFolder = (folder: string): string => {
+  const full = path.resolve(folder.replace(/^~(?=$|\/)/, home));
+  try {
+    return realpathSync(full);
+  } catch {
+    return full;
+  }
+};
+
+/** The folder a project is known by: the main checkout of its repository, the same from each of its worktrees; null outside git. */
+export const projectOf = (cwd: string): string | null => {
+  const common = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], true);
+  if (!common) return null;
+  return realFolder(path.basename(common) === '.git' ? path.dirname(common) : common);
+};
+
+/** The entry of `projects` that lets the local model work in a project: its folder, or one above it. */
+const enabledBy = (config: LocalConfig, project: string): string | undefined =>
+  config.projects.find((folder) => project === realFolder(folder) || project.startsWith(realFolder(folder) + path.sep));
+
+export const isEnabled = (config: LocalConfig, cwd: string): boolean => {
+  const project = projectOf(cwd);
+  return project !== null && enabledBy(config, project) !== undefined;
+};
+
+/** Lets the local model work in the project of a folder, or no longer, in the configuration's file; every other key stays. */
+export const setEnabled = (file: string, cwd: string, on: boolean): string => {
+  const project = projectOf(cwd);
+  if (!project) throw new Error(`${cwd} is not in a git checkout`);
+  const config = loadConfig(file);
+  const by = enabledBy(config, project);
+  if (on && by) return `the local model is already enabled in ${project}`;
+  if (!on && !by) return `the local model is not enabled in ${project}`;
+  const projects = on ? [...config.projects, project] : config.projects.filter((folder) => realFolder(folder) !== project);
+  const above = on ? undefined : enabledBy({ ...config, projects }, project);
+  if (above) throw new Error(`${project} is enabled through ${above}: take that folder out of "projects" in ${file}`);
+  const raw = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>) : {};
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ ...raw, projects }, null, 2)}\n`);
+  return on ? `the local model may work in ${project}` : `the local model no longer works in ${project}`;
+};
 
 // ---------------------------------------------------------------------------------------------
 // The server
@@ -616,6 +673,7 @@ const SCOPE = ['--', '.', ':(exclude).v2'];
 /**
  * One round: the brief to the harness, in the root of the git checkout of `cwd`, then its diff
  * and a summary under `.v2/delegate/<label>/`. Starts the server first when it is down. Never commits.
+ * Refused in a project the person did not enable, before anything is written or started.
  */
 export const runRound = async (
   config: LocalConfig,
@@ -625,6 +683,8 @@ export const runRound = async (
 ): Promise<RunResult> => {
   const root = git(cwd, ['rev-parse', '--show-toplevel'], true);
   if (!root) throw new Error(`${cwd} is not in a git checkout`);
+  if (!isEnabled(config, cwd))
+    throw new Error(`the local model is not enabled in ${projectOf(cwd)}: only the person enables it there, with node scripts/delegate.ts enable`);
   const brief = readFileSync(path.resolve(cwd, briefFile), 'utf8');
   const folder = path.join(root, '.v2', 'delegate', label);
   mkdirSync(folder, { recursive: true });
@@ -934,8 +994,10 @@ export const check = async (config: LocalConfig, cwd: string, file?: string): Pr
       );
   }
 
-  if (git(cwd, ['rev-parse', '--show-toplevel'], true)) say('OK', 'in a git checkout');
-  else say('WARN', 'not in a git checkout: a round needs one');
+  const project = projectOf(cwd);
+  if (!project) say('WARN', 'not in a git checkout: a round needs one');
+  else if (isEnabled(config, cwd)) say('OK', `the local model is enabled in ${project}`);
+  else say('ERR', `the local model is not enabled in ${project}`, 'only if the person wants the local model in this project: node scripts/delegate.ts enable');
   return lines;
 };
 
@@ -1032,7 +1094,7 @@ export const setup = (file: string, withOpencode: boolean): string[] => {
 
 // ---------------------------------------------------------------------------------------------
 
-const USAGE = `node scripts/delegate.ts setup [--opencode] | serve start|stop [--force]|status | run <brief.md> [label] | check  [--config=<file>]`;
+const USAGE = `node scripts/delegate.ts setup [--opencode] | serve start|stop [--force]|status | run <brief.md> [label] | check | enable | disable  [--config=<file>]`;
 
 const main = async (argv = process.argv.slice(2)): Promise<void> => {
   const args = parseArgs(argv);
@@ -1040,6 +1102,10 @@ const main = async (argv = process.argv.slice(2)): Promise<void> => {
   const file = configFile(args.value('config'));
   if (job === 'setup') {
     console.info(setup(file, args.flag('opencode')).join('\n'));
+    return;
+  }
+  if (job === 'enable' || job === 'disable') {
+    console.info(setEnabled(file, process.cwd(), job === 'enable'));
     return;
   }
   const config = loadConfig(file);
