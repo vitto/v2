@@ -270,8 +270,10 @@ conversation's, so a new account or a new session finds them where they stopped.
 - The check says the window (`context window: <n> tokens`, given to one round at a time) and
   where the harness compacts (`compacts at <n> tokens`): at half the window, since opencode
   decides after a step, before the files that step read are added, and one read can add 25,000
-  tokens. opencode takes about 12,500 tokens by itself, its instructions and tools, before it
-  reads a file.
+  tokens. The script runs opencode lean, with a short prompt and only the tools that read, write,
+  search and run commands, so a round starts at about 3,500 tokens before it reads a file.
+- A lean round reads the project's `AGENTS.md`, but no `CLAUDE.md` and no Claude skill: those are
+  instructions for Claude. A convention that lives only there is copied in the brief.
 - Compaction is the harness's safety net, not the plan: the local model sums up its own work and
   can drop a constraint of the brief on the way. So a phase is sized to stay under half the
   window: the brief, the files the round has to read (about 4 characters a token, `wc -c`) and
@@ -280,6 +282,10 @@ conversation's, so a new account or a new session finds them where they stopped.
   `compacted <n> times` when it compacted, and `overflowed` when the server refused a request
   larger than the window: opencode then compacts after the error and tells the model to stop and
   ask when unsure, so the round can end on a question with nothing changed.
+- The model thinks before it writes, and what it thinks counts in what it may write in a step.
+  The server caps it; without the cap a round can think until the limit and be cut before it
+  writes any code. Such a round is `failed`, `cut at the output limit`, and the check's `next:`
+  sets the cap when it is missing.
 
 1. **The branch.** The work goes on a branch of its own, from its issue (GOVERNANCE.md rules 2 and
    3). Uncommitted changes in the folder: ask the person first whether to commit them or set
@@ -299,7 +305,8 @@ conversation's, so a new account or a new session finds them where they stopped.
    the local model's server when it is down. Read
    its `status` from time to time; touch nothing in the folder while it runs. A round that
    loops - the output grows and no file changes, or the same error twice - is stopped and its
-   phase made smaller. A round that overflowed is a phase too big: split it.
+   phase made smaller. A round that overflowed is a phase too big: split it. A round cut at the
+   output limit: run the check first, and when the cap is there, ask for less code in one phase.
 5. **The review**, on `diff.patch` and `summary.txt` of the round:
    - the context: a round that compacted is read against every line of its brief, since what it
      dropped is where it goes wrong; over 70% of the window, or compacted, the next phases are
