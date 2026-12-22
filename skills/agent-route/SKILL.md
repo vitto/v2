@@ -68,8 +68,7 @@ Then one line, and stop: `route: <tier> -> <model>, effort <level> (auto | fixed
   Without one, it is chosen in step 2.
 - **`local`**, or a local model by name (`qwen`, `qwen4`), or "in locale": the work goes to the
   local executor of step 7, when the machine has one; heavy work still asks first (step 2). In a
-  project where it is not enabled, ask first whether to enable it there: the words may have been
-  meant for another project.
+  project where it is off, these words turn it on there (step 7), with no other question.
 - The same can come in words instead of arguments: "fallo con impegno alto", "usa haiku per
   questo".
 - What the person fixed holds for this piece of work only.
@@ -89,8 +88,8 @@ One tier per piece of work, by what it asks for, not by how long it is:
 
 Between two tiers, take the higher one: doing the work again costs more than the difference.
 
-**Local**, below light and standard, only in a project where the person enabled the local executor
-(step 7), and nowhere else, however well the work would fit: work that ends in files and stands
+**Local**, below light and standard, only in a project where the person turned the local executor
+on (step 7), and nowhere else, however well the work would fit: work that ends in files and stands
 alone in a brief - code along a pattern the project has, its tests, its docs, mechanical changes
 across files. Not heavy work, and not work that leans on this conversation. Several phases of it, with Claude planning and reviewing each, are where local pays:
 the local model writes most of the tokens, Claude reads a diff instead of writing it. A handful of
@@ -239,15 +238,17 @@ this session); the **executor** is the model that writes (the local one); the **
 program that gives the executor its tools - reading and writing files, running commands - and
 runs it **headless**, without an interface: it gets the brief, works, and exits.
 
-**Where it works** is the person's choice, project by project, and it is off until they make it:
-some projects stay on Claude alone.
+**On and off** is the person's choice, in the project they have open; it is off until they say so,
+and some projects stay on Claude alone.
 
-- `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts enable`, run in a project, turns it on there and
-  in its worktrees; `disable` turns it off. Only when the person asks for it by name ("abilita
-  qwen qui", "togli il modello locale da questo progetto"), never as the way out of a refusal.
-- The script holds the line, not this text: a round in any other project is refused before it
-  writes or starts anything. The list is `projects` in `~/.config/v2/local.json`, where a folder
-  that holds several projects counts for all of them.
+- **On**, at their words ("accendi qwen", "usa qwen qui", "fallo in locale"): `node
+  ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts check`; what the machine lacks is set up as below; then
+  `delegate.ts enable` and `delegate.ts serve start`, and one line: on, in which project. The words
+  are the yes, and enabling is not a step to explain or to hand to the person.
+- **Off** ("spegni qwen"): `delegate.ts serve stop`, then `delegate.ts disable`.
+- The script holds the line, not this text: a round in a project where it is off is refused before
+  it writes or starts anything. Never `enable` as the way out of that refusal, nor in a project
+  the person keeps on Claude alone: say so and ask.
 
 **Setting the machine up**, when the person asks for it ("prepara il modello locale", "configura
 qwen"), or sends work local and the check fails: the steps are the check's, not this
@@ -269,7 +270,7 @@ conversation's, so a new account or a new session finds them where they stopped.
 **The server** holds the model in memory, tens of gigabytes, so it is up only while there is work:
 
 - `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts serve start`, `serve stop`, `serve status`: also
-  when the person asks ("accendi qwen", "spegni qwen", "il server gira?"). A round
+  when the person asks ("il server gira?"). A round
   starts it by itself when it is down; the person sees it in a browser at the server's address
   (llama-server's own page), or in Activity Monitor as `llama-server`.
 - `serve stop` stops only a server the script started, and not one working on a request - a
@@ -285,8 +286,12 @@ conversation's, so a new account or a new session finds them where they stopped.
   decides after a step, before the files that step read are added, and one read can add 25,000
   tokens. The script runs opencode lean, with a short prompt and only the tools that read, write,
   search and run commands, so a round starts at about 3,500 tokens before it reads a file.
-- A lean round reads the project's `AGENTS.md`, but no `CLAUDE.md` and no Claude skill: those are
-  instructions for Claude. A convention that lives only there is copied in the brief.
+- The model gets the brief and nothing else: no `AGENTS.md` or `CLAUDE.md`, of the person or of the
+  project, no skill, not this conversation, not the plan, not the rounds before. Each round starts
+  empty. Claude has read the project's instructions, so the brief carries the few rules this phase
+  can break, and no others.
+- A file larger than about 25,000 tokens (100 KB) is never read whole: the brief names the
+  functions and the lines to read. One can be larger than the window.
 - Compaction is the harness's safety net, not the plan: the local model sums up its own work and
   can drop a constraint of the brief on the way. So a phase is sized to stay under half the
   window: the brief, the files the round has to read (about 4 characters a token, `wc -c`) and
@@ -311,8 +316,10 @@ conversation's, so a new account or a new session finds them where they stopped.
 3. **The brief** of each phase, `.v2/delegate/briefs/<phase>-r<round>.md`, written for a weaker
    model and standing alone: what the project is, the steps, the files to change, to create and
    not to touch, signatures, data shapes, an example of input and output, the command that
-   checks it, and "do not commit". Nothing it would have to guess from the plan: copy in what it
-   needs. Never a secret, a key or an `.env`.
+   checks it, the rules of the project this phase can break, and "do not commit". Nothing it would
+   have to guess from the plan: copy in what it needs. Never a secret, a key or an `.env`. What
+   the phases share is written once, in the first brief, and the next ones start as a copy of the
+   file (`cp`), changed where they differ: writing it again costs Claude's tokens each time.
 4. **The round**: `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts run <brief> <phase>-r<round>`,
    in the background, since a round can outlast a command (tens of minutes on a laptop); it starts
    the local model's server when it is down. Read
@@ -336,7 +343,7 @@ conversation's, so a new account or a new session finds them where they stopped.
    - **accepted**: commit on the branch, `<type>(<area>): <phase> (local)`, then the next phase.
      A cosmetic defect of one line Claude fixes and says so; a larger one goes to a last phase of
      polish;
-   - **to fix**: the next round's brief is the first one with a section "Corrections": each a
+   - **to fix**: the next round's brief is a copy of the first with a section "Corrections": each a
      file, a line, what is wrong and the behavior expected - described, not written for it;
    - **wrong from the start**: discard what the round changed on this branch
      (`git restore --staged --worktree .`, and `git clean -f -- <path>` for each file the round
