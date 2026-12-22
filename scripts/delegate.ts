@@ -24,6 +24,11 @@
   needs it and stopped by `serve stop`, which stops only a server this script started, and not
   while a request runs on it unless `--force`. Between the two it sleeps by itself after 10 idle
   minutes: the model leaves the memory and comes back at the next request, in seconds.
+
+  opencode runs a round lean: an agent of its own (`v2-local`), with a short prompt and the six
+  tools that write code, and without the person's Claude skills and CLAUDE.md, which opencode
+  loads by itself. It is given to the round alone, never written in the person's opencode; args
+  that name an `--agent` turn it off.
 */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
@@ -56,6 +61,8 @@ export interface LocalConfig {
   };
   /** The model as the harness names it (`<provider>/<model>` for opencode). */
   model: string;
+  /** How the model picks its words, as its authors advise; opencode would send a `top_p` of 1. */
+  sampling: { temperature: number; top_p: number };
   server: {
     /** Where it answers, without `/v1`. */
     url: string;
@@ -85,6 +92,8 @@ export const DEFAULTS: LocalConfig = {
     models: ['models'],
   },
   model: 'llamacpp/qwen4-q6',
+  // Qwen4's model card, thinking mode
+  sampling: { temperature: 1, top_p: 0.95 },
   server: {
     url: 'http://127.0.0.1:8080',
     model: 'qwen4-q6',
@@ -106,6 +115,13 @@ export const DEFAULTS: LocalConfig = {
         // the maintainer's Mac, 2026-12-21). 10 minutes outlast Claude's review between rounds.
         '--sleep-idle-seconds',
         '600',
+        // Qwen4 can think until its output limit (8192) and be cut before it writes a line: a
+        // round of 2026-12-22 did, on a task of two functions, and passed its 8 tests with this
+        // cap. A lower reasoning effort alone did not stop it.
+        '--reasoning-budget',
+        '2048',
+        '--reasoning-budget-message',
+        '\n\nEnough thinking: I act now.\n',
         '--jinja',
         '--port',
         '8080',
@@ -164,7 +180,9 @@ export const parseConfig = (raw: unknown, file = 'the configuration'): LocalConf
       return out;
     }
     if (typeof over !== typeof base) throw new Error(`${file}: ${at} must be a ${typeof base}`);
-    if (typeof over === 'number' && !(over > 0)) throw new Error(`${file}: ${at} must be more than 0`);
+    // a temperature of 0 is a choice: always the likeliest word
+    if (typeof over === 'number' && !(over > 0) && !(at === 'sampling.temperature' && over === 0))
+      throw new Error(`${file}: ${at} must be more than 0`);
     return over;
   };
   return merge(DEFAULTS, raw ?? {}, '') as LocalConfig;
@@ -289,13 +307,16 @@ export interface RoundContext {
   compactions: number;
   /** The tokens of a request the server refused as larger than its window (0 when it did not say); null when none was. */
   overflow: number | null;
+  /** Whether its last step was cut at the output limit: the round stopped in the middle, whatever its exit code says. */
+  cut: boolean;
 }
 
 /**
  * The context a round used, from the steps opencode reports in its JSON lines (`tokens.total`, or
  * the sum of its parts). A compaction shows as an event that names it, or as a step that holds
- * less than half of the step before it; an overflow as opencode's `ContextOverflowError`. Null
- * when the harness reports neither steps nor an overflow.
+ * less than half of the step before it; an overflow as opencode's `ContextOverflowError`; a cut
+ * as a last step whose reason is `length`. Null when the harness reports neither steps nor an
+ * overflow.
  */
 export const contextOf = (output: string): RoundContext | null => {
   let peak = 0;
@@ -304,6 +325,7 @@ export const contextOf = (output: string): RoundContext | null => {
   let events = 0;
   let drops = 0;
   let last = 0;
+  let cut = false;
   let overflow: number | null = null;
   for (const line of output.split('\n')) {
     let event: Record<string, unknown>;
@@ -328,6 +350,7 @@ export const contextOf = (output: string): RoundContext | null => {
       count(tokens.input) + count(tokens.output) + count(tokens.reasoning) + count(cache.read) + count(cache.write);
     if (!total) continue;
     steps++;
+    cut = part.reason === 'length';
     processed += total;
     if (total < last / 2) drops++;
     last = total;
@@ -335,7 +358,7 @@ export const contextOf = (output: string): RoundContext | null => {
   }
   // a harness that names its compactions and whose steps drop with them counts each once
   const compactions = Math.max(events, drops);
-  return steps || overflow !== null ? { peak, steps, processed, compactions, overflow } : null;
+  return steps || overflow !== null ? { peak, steps, processed, compactions, overflow, cut } : null;
 };
 
 interface ServerState {
@@ -505,13 +528,66 @@ export interface RunResult {
   exitCode: number | null;
 }
 
+/**
+ * The prompt of a round, in place of opencode's own: Claude plans and reviews, so the model only
+ * carries out a brief. Nobody is there to answer, and a model told to ask when unsure stops.
+ */
+const LEAN_PROMPT = `You are a coding agent. You carry out the brief in the user message, in the current folder, with the tools you have.
+Read a file before you edit it. Change only the files the brief names, and follow the style of the code around your change.
+Run the command the brief gives to check your work, and fix what fails.
+Nobody answers questions: when something is unclear, take the simplest reading of the brief and say so at the end.
+Never commit. End with one short paragraph: what you changed and what the check said.`;
+
+/** The tools of opencode a round has no use for: Claude plans, splits the work and reads the web. */
+const LEAN_DENIED = ['task', 'todowrite', 'webfetch', 'skill'];
+
+const isOpencode = (config: LocalConfig): boolean => path.basename(config.harness.command) === 'opencode';
+
+/**
+ * What makes opencode run a round lean: more args, and an environment that adds the agent to its
+ * configuration for this process alone. On the maintainer's Mac a round starts at about 3,500
+ * tokens instead of 12,500: 5,000 were the person's Claude skills and CLAUDE.md - instructions
+ * for Claude, such as which worktrees to throw away, that a weaker model must not follow -, 2,200
+ * the tools above and 1,700 opencode's prompt. The project's AGENTS.md is still read, its CLAUDE.md
+ * is not. Null for another harness, or when its args name an agent of the person's.
+ */
+export const leanOpencode = (
+  config: LocalConfig,
+  label: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { args: string[]; env: NodeJS.ProcessEnv } | null => {
+  if (!isOpencode(config) || config.harness.args.some((arg) => /^--agent(=|$)/.test(arg))) return null;
+  let own: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}');
+    if (isObject(parsed)) own = parsed;
+  } catch {
+    // opencode would refuse it too: the round goes without it
+  }
+  const agent = {
+    mode: 'primary',
+    prompt: LEAN_PROMPT,
+    ...config.sampling,
+    permission: Object.fromEntries(LEAN_DENIED.map((tool) => [tool, 'deny'])),
+  };
+  return {
+    // a title spares the request opencode makes to find one
+    args: ['--agent', 'v2-local', '--title', label],
+    env: {
+      ...env,
+      OPENCODE_DISABLE_CLAUDE_CODE: '1',
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...own, agent: { ...(isObject(own.agent) ? own.agent : {}), 'v2-local': agent } }),
+    },
+  };
+};
+
 /** Runs the harness on a command line, its output in a file; kills its process group at the time limit. */
-const runHarness = (command: Command, cwd: string, outFile: string, limitMs: number) =>
+const runHarness = (command: Command, cwd: string, outFile: string, limitMs: number, env: NodeJS.ProcessEnv = process.env) =>
   new Promise<{ code: number | null; timedOut: boolean; error?: string }>((resolve) => {
     const out = openSync(outFile, 'w');
     let child: ChildProcess;
     try {
-      child = spawn(command.command, command.args, { cwd, detached: true, stdio: ['ignore', out, out] });
+      child = spawn(command.command, command.args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
     } finally {
       closeSync(out);
     }
@@ -574,13 +650,14 @@ export const runRound = async (
     if (started.state === 'failed') return finish('failed', null, [`label: ${label}`, `the server: ${started.message}`]);
   }
 
+  const lean = leanOpencode(config, label);
   const command: Command = {
     command: config.harness.command,
-    args: [...config.harness.args.map((arg) => arg.replaceAll('{model}', config.model)), brief],
+    args: [...config.harness.args.map((arg) => arg.replaceAll('{model}', config.model)), ...(lean?.args ?? []), brief],
   };
   const begin = Date.now();
   const outFile = path.join(folder, 'output.log');
-  const result = await runHarness(command, root, outFile, config.timeoutMinutes * 60_000);
+  const result = await runHarness(command, root, outFile, config.timeoutMinutes * 60_000, lean?.env);
   const elapsed = Date.now() - begin;
 
   // new files in the diff, without staging them
@@ -596,11 +673,13 @@ export const runRound = async (
   const context = used
     ? `context: peak ${used.peak.toLocaleString('en-US')}${window ? ` of ${window.toLocaleString('en-US')} tokens (${Math.round((used.peak / window) * 100)}%)` : ' tokens'} in ${used.steps} step${used.steps === 1 ? '' : 's'}${used.overflow === null ? '' : `, overflowed${used.overflow ? ` (a request of ${used.overflow.toLocaleString('en-US')})` : ''}`}${used.compactions ? `, compacted ${used.compactions === 1 ? 'once' : `${used.compactions} times`}` : ''}`
     : 'context: not reported';
-  const status = result.timedOut ? 'timeout' : result.code === 0 ? 'done' : 'failed';
+  // a round cut at its output limit exits 0, its work left in the middle
+  const cut = !result.timedOut && !!used?.cut;
+  const status = result.timedOut ? 'timeout' : result.code === 0 && !cut ? 'done' : 'failed';
   return finish(status, result.code, [
     `label: ${label}`,
     `model: ${config.model}`,
-    `status: ${status}${result.timedOut ? ` (over ${config.timeoutMinutes} minutes)` : ''}`,
+    `status: ${status}${result.timedOut ? ` (over ${config.timeoutMinutes} minutes)` : cut ? ' (its last step was cut at the output limit, before it finished)' : ''}`,
     `exit code: ${result.code ?? 'none'}${result.error ? ` (${result.error})` : ''}`,
     `duration: ${duration(elapsed)}`,
     `output tokens: ${tokens ?? 'not reported'}`,
@@ -843,6 +922,15 @@ export const check = async (config: LocalConfig, cwd: string, file?: string): Pr
         'WARN',
         'the server holds the model in memory while idle, until serve stop',
         `let it sleep when idle: in ${where}, "--sleep-idle-seconds", "600" in server.start.args, then node scripts/delegate.ts serve stop and serve start`,
+      );
+    // thinking counts in the output of a step: uncapped, it can fill it and leave no room to write
+    const budget = Number(argOf(args, '--reasoning-budget') ?? -1);
+    if (budget >= 0 && budget < OUTPUT_LIMIT) say('OK', `the model thinks up to ${tokens(budget)} tokens a step, of the ${tokens(OUTPUT_LIMIT)} it may write`);
+    else
+      say(
+        'WARN',
+        `the model can think until its output limit (${tokens(OUTPUT_LIMIT)} tokens) and be cut before it writes`,
+        `cap its thinking: in ${where}, "--reasoning-budget", "2048" in server.start.args, then node scripts/delegate.ts serve stop and serve start`,
       );
   }
 

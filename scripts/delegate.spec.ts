@@ -9,6 +9,7 @@ import {
   addToOpencode,
   check,
   contextOf,
+  leanOpencode,
   modelInCache,
   modelSource,
   nextStep,
@@ -54,7 +55,8 @@ setTimeout(() => http.createServer((req, res) => {
 
 /**
  * A harness of the specs: what it does comes from its first argument. \`edit\` changes a file and
- * creates one, printing a step's tokens in JSON lines as opencode does; \`fail\` exits 3; \`sleep\` waits.
+ * creates one, printing a step's tokens in JSON lines as opencode does; `cut` ends on a step cut at
+ * its output limit; `fail` exits 3; `sleep` waits.
  */
 const fakeHarness = path.join(temp, 'fake-harness.mjs');
 writeFileSync(
@@ -71,6 +73,8 @@ if (mode === 'edit') {
   step(12600, 900, 120);
   step(13100, 300, 80);
   console.log('done: changed a.txt, created new.txt');
+} else if (mode === 'cut') {
+  console.log(JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', reason: 'length', tokens: { total: 21506, output: 8192 } } }));
 } else if (mode === 'fail') { console.log('cannot do it'); process.exit(3); }
 else if (mode === 'sleep') { setTimeout(() => {}, 60000); }
 `,
@@ -108,6 +112,11 @@ const configWith = async (mode: string, over: Partial<LocalConfig> = {}): Promis
 };
 
 describe('the configuration', () => {
+  it('takes a temperature of 0, and no other number that is not more than 0', () => {
+    assert.deepEqual(parseConfig({ sampling: { temperature: 0 } }).sampling, { temperature: 0, top_p: 0.95 });
+    assert.throws(() => parseConfig({ sampling: { top_p: 0 } }), /sampling\.top_p must be more than 0/);
+  });
+
   it('takes the defaults for what the file leaves out', () => {
     const config = parseConfig({ timeoutMinutes: 20, server: { url: 'http://127.0.0.1:11434', model: 'qwen4' } });
     assert.equal(config.timeoutMinutes, 20);
@@ -154,6 +163,7 @@ describe('the configuration', () => {
     const args = DEFAULTS.server.start!.args;
     assert.equal(args[args.indexOf('-np') + 1], '1');
     assert.equal(args[args.indexOf('--sleep-idle-seconds') + 1], '600', 'a server forgotten up lets the model go');
+    assert.ok(Number(args[args.indexOf('--reasoning-budget') + 1]) < OUTPUT_LIMIT, 'thinking leaves room to write');
     assert.equal(windowOf({ ...DEFAULTS, server: { ...DEFAULTS.server, start: { command: 'x', args: [] } } }), null);
   });
 });
@@ -162,12 +172,12 @@ describe('the context of a round', () => {
   const step = (total: number) => JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', tokens: { total, input: 10, output: 5 } } });
 
   it('is the peak of the steps opencode reports', () => {
-    assert.deepEqual(contextOf([step(12517), 'not json', step(30000), step(28000)].join('\n')), { peak: 30000, steps: 3, processed: 70517, compactions: 0, overflow: null });
+    assert.deepEqual(contextOf([step(12517), 'not json', step(30000), step(28000)].join('\n')), { peak: 30000, steps: 3, processed: 70517, compactions: 0, overflow: null, cut: false });
   });
 
   it('sums the parts when a step reports no total', () => {
     const line = JSON.stringify({ part: { tokens: { input: 100, output: 20, reasoning: 30, cache: { read: 1000, write: 50 } } } });
-    assert.deepEqual(contextOf(line), { peak: 1200, steps: 1, processed: 1200, compactions: 0, overflow: null });
+    assert.deepEqual(contextOf(line), { peak: 1200, steps: 1, processed: 1200, compactions: 0, overflow: null, cut: false });
   });
 
   it('finds a request the server refused as larger than the window, and its size', () => {
@@ -175,8 +185,8 @@ describe('the context of a round', () => {
       type: 'error',
       error: { name: 'ContextOverflowError', data: { message: 'request (68519 tokens) exceeds the available context size (65536 tokens), try increasing it' } },
     });
-    assert.deepEqual(contextOf([step(42976), refused, step(5938)].join('\n')), { peak: 42976, steps: 2, processed: 48914, compactions: 1, overflow: 68519 });
-    assert.deepEqual(contextOf(JSON.stringify({ type: 'error', error: { name: 'ContextOverflowError' } })), { peak: 0, steps: 0, processed: 0, compactions: 0, overflow: 0 });
+    assert.deepEqual(contextOf([step(42976), refused, step(5938)].join('\n')), { peak: 42976, steps: 2, processed: 48914, compactions: 1, overflow: 68519, cut: false });
+    assert.deepEqual(contextOf(JSON.stringify({ type: 'error', error: { name: 'ContextOverflowError' } })), { peak: 0, steps: 0, processed: 0, compactions: 0, overflow: 0, cut: false });
   });
 
   it('counts the compactions, by their event or by a step that holds less than half the one before', () => {
@@ -184,7 +194,7 @@ describe('the context of a round', () => {
     assert.equal(contextOf([step(20000), JSON.stringify({ type: 'compaction' }), step(21000)].join('\n'))?.compactions, 1);
     // the round of 2026-12-21 that read six files: four compactions, and steps that grow back after each
     const round = [12849, 38482, 2794, 19351, 19825, 46020, 10202, 14508, 15345, 30666, 45969, 8349, 14196, 29478, 44691, 6497, 14055];
-    assert.deepEqual(contextOf(round.map(step).join('\n')), { peak: 46020, steps: 17, processed: 373277, compactions: 4, overflow: null });
+    assert.deepEqual(contextOf(round.map(step).join('\n')), { peak: 46020, steps: 17, processed: 373277, compactions: 4, overflow: null, cut: false });
   });
 
   it('is not reported when the harness reports no steps', () => {
@@ -352,6 +362,47 @@ describe('a round', () => {
     assert.match(readFileSync(path.join(folder, 'output.log'), 'utf8'), /"model":"llamacpp\/qwen4-q6"/);
     assert.ok(await ping(config.server.url), 'the server was started for the round');
     assert.equal(sh(repo, 'rev-list', '--count', 'HEAD'), '1', 'a round never commits');
+  });
+
+  it('fails a round whose last step was cut at the output limit, though the harness exits 0', async () => {
+    const result = await runRound(await configWith('cut'), 'brief.md', 'cut-r1', project());
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.status, 'failed');
+    assert.match(result.summary, /^status: failed \(its last step was cut at the output limit, before it finished\)$/m);
+  });
+
+  it('runs opencode lean: its own agent, without the Claude skills and CLAUDE.md, for the round alone', async () => {
+    const bin = path.join(temp, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const opencode = path.join(bin, 'opencode');
+    // printf, not echo: the echo of sh turns the \n of the JSON into lines
+    writeFileSync(
+      opencode,
+      `#!/bin/sh\nprintf '%s\\n' "claude off: $OPENCODE_DISABLE_CLAUDE_CODE" "$OPENCODE_CONFIG_CONTENT" "args: $1 $2 $3 $4 $5"\n`,
+      { mode: 0o755 },
+    );
+    const config = await configWith('edit');
+    config.harness = { command: opencode, args: ['run'], models: null };
+    const repo = project();
+    await runRound(config, 'brief.md', 'lean-r1', repo);
+    const [off, content, args] = readFileSync(path.join(repo, '.v2', 'delegate', 'lean-r1', 'output.log'), 'utf8').split('\n');
+    assert.equal(off, 'claude off: 1');
+    assert.equal(args, 'args: run --agent v2-local --title lean-r1');
+    const agent = JSON.parse(content).agent['v2-local'];
+    assert.deepEqual(agent.permission, { task: 'deny', todowrite: 'deny', webfetch: 'deny', skill: 'deny' });
+    assert.equal(agent.top_p, 0.95);
+    assert.match(agent.prompt, /Nobody answers questions/);
+    assert.equal(existsSync(config.opencodeFile), false, "the person's opencode is not written");
+  });
+
+  it("keeps the person's own opencode settings, and their agent when the args name one", () => {
+    const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ share: 'disabled', agent: { mine: { mode: 'primary' } } }) };
+    const content = JSON.parse(leanOpencode(DEFAULTS, 'x', env)!.env.OPENCODE_CONFIG_CONTENT!);
+    assert.equal(content.share, 'disabled');
+    assert.deepEqual(Object.keys(content.agent), ['mine', 'v2-local']);
+    for (const args of [['run', '--agent', 'mine'], ['run', '--agent=mine']])
+      assert.equal(leanOpencode({ ...DEFAULTS, harness: { ...DEFAULTS.harness, args } }, 'x', env), null);
+    assert.equal(leanOpencode({ ...DEFAULTS, harness: { ...DEFAULTS.harness, command: 'aider' } }, 'x', env), null);
   });
 
   it('reports a harness that fails', async () => {
@@ -530,6 +581,11 @@ describe('check', () => {
       const line = awake.find((each) => /holds the model in memory while idle/.test(each.text));
       assert.equal(line?.level, 'WARN');
       assert.equal(line?.fix, 'let it sleep when idle: in /home/me/local.json, "--sleep-idle-seconds", "600" in server.start.args, then node scripts/delegate.ts serve stop and serve start');
+      const thinks = awake.find((each) => /can think until its output limit/.test(each.text));
+      assert.equal(thinks?.level, 'WARN');
+      assert.match(thinks?.fix ?? '', /"--reasoning-budget", "2048"/);
+      const capped = await check(llama('--reasoning-budget', '2048'), project());
+      assert.ok(capped.some((each) => each.level === 'OK' && each.text === 'the model thinks up to 2,048 tokens a step, of the 8,192 it may write'));
       const sleeps = await check(llama('--sleep-idle-seconds', '600'), project());
       assert.ok(sleeps.some((each) => each.level === 'OK' && each.text === 'the server sleeps after 10 idle minutes: the model leaves the memory until the next request'));
     });
