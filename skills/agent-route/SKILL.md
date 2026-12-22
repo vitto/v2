@@ -194,7 +194,9 @@ The check is the machine's own record, so read it instead of a conversation or a
 with any account and in any session. It reads the computer (memory, free disk), the harness, the
 server, the configuration in `~/.config/v2/local.json`, the model on the disk (complete, still
 downloading, or missing) and a copy of it elsewhere, and its last line, `next:`, is the one
-command that moves the machine forward.
+command that moves the machine forward. `../../docs/local-executor.md`, from this skill's folder,
+explains it to the person: the setup of a Mac, what a round may do, a copy of the model on another
+disk, another server; point them there when they ask how it works.
 
 **A host not in the table** (another agent harness, another AI service): find from its own docs
 or tools its models for the three tiers, its effort levels, whether it can run a piece of work
@@ -317,9 +319,13 @@ conversation's, so a new account or a new session finds them where they stopped.
    model and standing alone: what the project is, the steps, the files to change, to create and
    not to touch, signatures, data shapes, an example of input and output, the command that
    checks it, the rules of the project this phase can break, and "do not commit". Nothing it would
-   have to guess from the plan: copy in what it needs. Never a secret, a key or an `.env`. What
-   the phases share is written once, in the first brief, and the next ones start as a copy of the
-   file (`cp`), changed where they differ: writing it again costs Claude's tokens each time.
+   have to guess from the plan: copy in what it needs. Never a secret, a key or an `.env`.
+   Run the command that checks it here, before writing it in the brief: it has to start and end in
+   this project, even if it fails for the work not done yet. One that cannot run sends the model
+   looking for a fault in code that is right: `node --test src/`, not valid in Node 24, took a
+   round from 2m 51s to 8m 45s on the same task.
+   What the phases share is written once, in the first brief, and the next ones start as a copy of
+   the file (`cp`), changed where they differ: writing it again costs Claude's tokens each time.
 4. **The round**: `node ${CLAUDE_PLUGIN_ROOT}/scripts/delegate.ts run <brief> <phase>-r<round>`,
    in the background, since a round can outlast a command (tens of minutes on a laptop); it starts
    the local model's server when it is down. Read its `status` from time to time, never its
