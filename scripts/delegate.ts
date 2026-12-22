@@ -148,10 +148,14 @@ export const DEFAULTS: LocalConfig = {
   opencodeFile: path.join(home, '.config', 'opencode', 'opencode.json'),
 };
 
-/** The command that installs a program the defaults use, for `setup` and `check`. */
+/**
+ * The command that installs a program the defaults use, for `setup` and `check`. opencode is given
+ * its version: on 2026-12-22 its installer brings opencode 2, whose configuration and permissions
+ * have other names, and the rounds were tried with 1.17.18 alone (#105).
+ */
 const INSTALL: Record<string, string> = {
   node: 'brew install node',
-  opencode: 'curl -fsSL https://opencode.ai/install | bash',
+  opencode: 'curl -fsSL https://opencode.ai/install | bash -s -- --version 1.17.18',
   'llama-server': 'brew install llama.cpp',
   ollama: 'brew install ollama',
 };
