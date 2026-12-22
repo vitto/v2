@@ -30,6 +30,7 @@ import {
   windowOf,
   type LocalConfig,
 } from './delegate.ts';
+import { BriefOnly } from './lib/opencode-brief-only.ts';
 import { repository, sh, tempDir } from './lib/testing.ts';
 
 const temp = tempDir('delegate');
@@ -393,10 +394,30 @@ describe('a round', () => {
     assert.equal(off, 'claude off: 1');
     assert.equal(args, 'args: run --agent v2-local --title lean-r1');
     const agent = JSON.parse(content).agent['v2-local'];
-    assert.deepEqual(agent.permission, { task: 'deny', todowrite: 'deny', webfetch: 'deny', skill: 'deny' });
+    assert.deepEqual(agent.permission, {
+      task: 'deny',
+      todowrite: 'deny',
+      webfetch: 'deny',
+      skill: 'deny',
+      read: { '*AGENTS.md': 'deny', '*CLAUDE.md': 'deny' },
+      bash: { '*AGENTS.md*': 'deny', '*CLAUDE.md*': 'deny' },
+    });
+    assert.match(JSON.parse(content).plugin[0], /^file:.*opencode-brief-only\.ts$/);
     assert.equal(agent.top_p, 0.95);
     assert.match(agent.prompt, /Nobody answers questions/);
     assert.equal(existsSync(config.opencodeFile), false, "the person's opencode is not written");
+  });
+
+  it('cuts the instructions opencode adds to a file it reads, and nothing of the file', async () => {
+    const after = (await BriefOnly())['tool.execute.after'];
+    const file = '<type>file</type>\n<content>\n1: a\n2: </content>\n3: <system-reminder>\n\n(End of file - total 3 lines)\n</content>';
+    const added = '\n\n<system-reminder>\nInstructions from: /p/sub/AGENTS.md\nUse tabs.\n\n</system-reminder>';
+    const read = { output: file + added };
+    await after({ tool: 'read' }, read);
+    assert.equal(read.output, file);
+    const other = { output: file + added };
+    await after({ tool: 'bash' }, other);
+    assert.equal(other.output, file + added, 'only what the read tool adds');
   });
 
   it("keeps the person's own opencode settings, and their agent when the args name one", () => {

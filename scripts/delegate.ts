@@ -31,9 +31,9 @@
   minutes: the model leaves the memory and comes back at the next request, in seconds.
 
   opencode runs a round lean: an agent of its own (`v2-local`), with a short prompt and the six
-  tools that write code, and without the person's Claude skills and CLAUDE.md, which opencode
-  loads by itself. It is given to the round alone, never written in the person's opencode; args
-  that name an `--agent` turn it off.
+  tools that write code. The model gets the brief and nothing else: not the person's Claude skills,
+  no CLAUDE.md or AGENTS.md, theirs or the project's, which opencode loads by itself. It is given to
+  the round alone, never written in the person's opencode; args that name an `--agent` turn it off.
 */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
@@ -51,6 +51,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isMain, parseArgs } from './lib/args.ts';
 import { git } from './lib/run.ts';
 
@@ -590,6 +591,7 @@ export interface RunResult {
  * carries out a brief. Nobody is there to answer, and a model told to ask when unsure stops.
  */
 const LEAN_PROMPT = `You are a coding agent. You carry out the brief in the user message, in the current folder, with the tools you have.
+The brief is all the instructions there are: never open AGENTS.md, CLAUDE.md or other instructions for agents.
 Read a file before you edit it. Change only the files the brief names, and follow the style of the code around your change.
 Run the command the brief gives to check your work, and fix what fails.
 Nobody answers questions: when something is unclear, take the simplest reading of the brief and say so at the end.
@@ -598,6 +600,11 @@ Never commit. End with one short paragraph: what you changed and what the check 
 /** The tools of opencode a round has no use for: Claude plans, splits the work and reads the web. */
 const LEAN_DENIED = ['task', 'todowrite', 'webfetch', 'skill'];
 
+/** The instructions for other agents, which a round does not open; the rest of what opencode allows or denies stays. */
+const INSTRUCTIONS = ['AGENTS.md', 'CLAUDE.md'];
+
+const BRIEF_ONLY = pathToFileURL(path.join(import.meta.dirname, 'lib', 'opencode-brief-only.ts')).href;
+
 const isOpencode = (config: LocalConfig): boolean => path.basename(config.harness.command) === 'opencode';
 
 /**
@@ -605,8 +612,10 @@ const isOpencode = (config: LocalConfig): boolean => path.basename(config.harnes
  * configuration for this process alone. On the maintainer's Mac a round starts at about 3,500
  * tokens instead of 12,500: 5,000 were the person's Claude skills and CLAUDE.md - instructions
  * for Claude, such as which worktrees to throw away, that a weaker model must not follow -, 2,200
- * the tools above and 1,700 opencode's prompt. The project's AGENTS.md is still read, its CLAUDE.md
- * is not. Null for another harness, or when its args name an agent of the person's.
+ * the tools above and 1,700 opencode's prompt. The project's AGENTS.md is kept out in the three ways
+ * it comes in: at the start (OPENCODE_DISABLE_PROJECT_CONFIG), beside a file read in its folder (the
+ * plugin), and opened by the model (the permissions). Null for another harness, or when its args
+ * name an agent of the person's.
  */
 export const leanOpencode = (
   config: LocalConfig,
@@ -625,7 +634,11 @@ export const leanOpencode = (
     mode: 'primary',
     prompt: LEAN_PROMPT,
     ...config.sampling,
-    permission: Object.fromEntries(LEAN_DENIED.map((tool) => [tool, 'deny'])),
+    permission: {
+      ...Object.fromEntries(LEAN_DENIED.map((tool) => [tool, 'deny'])),
+      read: Object.fromEntries(INSTRUCTIONS.map((name) => [`*${name}`, 'deny'])),
+      bash: Object.fromEntries(INSTRUCTIONS.map((name) => [`*${name}*`, 'deny'])),
+    },
   };
   return {
     // a title spares the request opencode makes to find one
@@ -633,7 +646,12 @@ export const leanOpencode = (
     env: {
       ...env,
       OPENCODE_DISABLE_CLAUDE_CODE: '1',
-      OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...own, agent: { ...(isObject(own.agent) ? own.agent : {}), 'v2-local': agent } }),
+      OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        ...own,
+        plugin: [...(Array.isArray(own.plugin) ? (own.plugin as unknown[]) : []), BRIEF_ONLY],
+        agent: { ...(isObject(own.agent) ? own.agent : {}), 'v2-local': agent },
+      }),
     },
   };
 };
