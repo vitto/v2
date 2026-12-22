@@ -568,6 +568,18 @@ describe('check', () => {
     assert.ok(lines.some((line) => line.level === 'WARN' && /git checkout/.test(line.text)));
   });
 
+  it('installs opencode in the version the rounds were tried with, not the latest', async () => {
+    const config = await configWith('edit');
+    config.harness = DEFAULTS.harness;
+    const PATH = process.env.PATH;
+    process.env.PATH = '/usr/bin:/bin';
+    try {
+      assert.match(nextStep(await check(config, temp)), /opencode\.ai\/install \| bash -s -- --version 1\.\d+\.\d+$/);
+    } finally {
+      process.env.PATH = PATH;
+    }
+  });
+
   it('finds a server answering with another model', async () => {
     const config = await configWith('edit');
     await startServer(config, 50);
