@@ -28,9 +28,11 @@ import {
   startServer,
   stopServer,
   tokensOf,
+  versionOf,
   windowOf,
   type LocalConfig,
 } from './delegate.ts';
+import round2, { type RoundRequest } from './lib/opencode-2-round/index.ts';
 import { BriefOnly } from './lib/opencode-brief-only.ts';
 import { repository, sh, tempDir } from './lib/testing.ts';
 
@@ -89,6 +91,27 @@ else if (mode === 'commit') {
 else if (mode === 'sleep') { setTimeout(() => {}, 60000); }
 `,
 );
+
+/**
+ * An opencode of the specs, of a version: says it as that version does, lists the model when asked
+ * for the models with exactly the arguments expected, else prints the configuration and the
+ * arguments it was given.
+ */
+const fakeOpencode = (version: string, models = 'models'): string => {
+  const folder = tempDir(`opencode-${version}`);
+  const file = path.join(folder, 'opencode');
+  const said = version.startsWith('1.') ? version : `opencode v${version}`;
+  writeFileSync(
+    file,
+    `#!/bin/sh
+if [ "$1" = --version ]; then echo '${said}'; exit; fi
+if [ "$1" = models ]; then [ "$*" = '${models}' ] && echo llamacpp/qwen4-q6; exit; fi
+printf '%s\\n' "$OPENCODE_CONFIG_CONTENT" "args: $*"
+`,
+    { mode: 0o755 },
+  );
+  return file;
+};
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -198,6 +221,21 @@ describe('the context of a round', () => {
     });
     assert.deepEqual(contextOf([step(42976), refused, step(5938)].join('\n')), { peak: 42976, steps: 2, processed: 48914, compactions: 1, overflow: 68519, cut: false });
     assert.deepEqual(contextOf(JSON.stringify({ type: 'error', error: { name: 'ContextOverflowError' } })), { peak: 0, steps: 0, processed: 0, compactions: 0, overflow: 0, cut: false });
+  });
+
+  it('reads the lines of opencode 2: no total in a step, and an error with its type and message at the top', () => {
+    const tokens = (input: number, output: number) => ({ input, output, reasoning: 0, cache: { read: 0, write: 0 } });
+    const finish = (reason: string, input: number, output: number) => JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', reason, cost: 0, tokens: tokens(input, output) } });
+    const refused = JSON.stringify({
+      type: 'error',
+      error: { type: 'provider.invalid-request', message: 'request (68519 tokens) exceeds the available context size (65536 tokens), try increasing it', status: 400 },
+    });
+    const output = [finish('tool-calls', 20000, 50), refused].join('\n');
+    assert.deepEqual(contextOf(output), { peak: 20050, steps: 1, processed: 20050, compactions: 0, overflow: 68519, cut: false });
+    assert.equal(tokensOf(output), 50);
+    assert.equal(contextOf(finish('length', 3000, 8192))?.cut, true);
+    const other = JSON.stringify({ type: 'error', error: { type: 'provider.invalid-request', message: 'no such model' } });
+    assert.equal(contextOf([finish('stop', 100, 5), other].join('\n'))?.overflow, null);
   });
 
   it('counts the compactions, by their event or by a step that holds less than half the one before', () => {
@@ -407,6 +445,10 @@ describe('a round', () => {
       line({ type: 'text', part: { text: 'Done: 8 tests pass.' } }),
     ].join('\n');
     assert.equal(lastWords(output), 'error: ContextOverflowError: request (68519 tokens) too large\nDone: 8 tests pass.');
+    // opencode 2: the error at the top, and each new try of a request that failed
+    const retry = (attempt: number) => line({ type: 'retry', attempt, error: { type: 'provider.transport', message: 'ECONNREFUSED' } });
+    const failed = line({ type: 'error', error: { type: 'unknown', message: 'Agent not found: "v2-local"' } });
+    assert.equal(lastWords([retry(2), retry(3), failed].join('\n')), 'error: provider.transport: ECONNREFUSED\nerror: unknown: Agent not found: "v2-local"');
     assert.equal(lastWords('plain\nlines\n'), 'plain\nlines');
     assert.equal(lastWords(''), '(nothing)');
     assert.ok(lastWords('y'.repeat(50_000)).length < 4_100);
@@ -449,6 +491,65 @@ describe('a round', () => {
     assert.equal(existsSync(config.opencodeFile), false, "the person's opencode is not written");
   });
 
+  it('runs opencode 2 lean too: a server of its own, its plugin, nothing outside the project, the same half of the window', async () => {
+    const opencode = fakeOpencode('2.6.6');
+    const config = await configWith('edit');
+    config.harness = { command: opencode, args: ['run'], models: null };
+    const repo = project();
+    await runRound(config, 'brief.md', 'lean-2', repo);
+    const [content, args] = readFileSync(path.join(repo, '.v2', 'delegate', 'lean-2', 'output.log'), 'utf8').split('\n');
+    assert.match(args, /^args: run --standalone --agent v2-local --title lean-2 /);
+    const given = JSON.parse(content);
+    const { permission, prompt } = given.agent['v2-local'];
+    assert.match(prompt, /Nobody answers questions/);
+    for (const tool of ['task', 'todowrite', 'webfetch', 'skill', 'question', 'websearch', 'execute']) assert.equal(permission[tool], 'deny', tool);
+    assert.equal(permission.bash['git commit*'], 'deny');
+    // opencode 2 takes the last rule that matches: all closed first, then the two folders it sends the model to
+    const outside = Object.entries(permission.external_directory);
+    assert.deepEqual(outside[0], ['*', 'deny']);
+    assert.deepEqual(outside.slice(1).map(([folder, rule]) => [path.basename(path.dirname(folder)), rule]), [['shell', 'allow'], ['opencode', 'allow']]);
+    assert.equal(given.plugin, undefined, 'a file is a plugin for opencode 1 alone');
+    assert.deepEqual(given.plugins[0].options, { temperature: 1, top_p: 0.95 });
+    assert.ok(existsSync(path.join(given.plugins[0].package, 'index.ts')), 'opencode 2 takes a folder');
+    // opencode 2 compacts at limit.input less this: 32,768 of 65,536
+    assert.deepEqual(given.compaction, { buffer: OUTPUT_LIMIT, background: false });
+  });
+
+  it('adds to what the person gives opencode 2, and asks for its own server once', () => {
+    const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: ['mine'], compaction: { keep: { tokens: 9 } } }) };
+    const harness = { ...DEFAULTS.harness, args: ['run', '--standalone'] };
+    const lean = leanOpencode({ ...DEFAULTS, harness, opencodeFile: path.join(temp, 'none.json') }, 'x', env, '2.6.6')!;
+    assert.deepEqual(lean.args, ['--agent', 'v2-local', '--title', 'x']);
+    const content = JSON.parse(lean.env.OPENCODE_CONFIG_CONTENT!);
+    assert.equal(content.plugins[0], 'mine');
+    assert.equal(content.plugins.length, 2);
+    assert.deepEqual(content.compaction, { keep: { tokens: 9 }, buffer: OUTPUT_LIMIT, background: false });
+  });
+
+  it('on opencode 2 leaves out the instructions of a folder, keeps the six tools and sends the sampling', async () => {
+    const hooks: Record<string, (request: RoundRequest) => void> = {};
+    await round2.setup({
+      options: { temperature: 1, top_p: 0.95 },
+      session: { hook: async (name, callback) => void (hooks[name] = callback) },
+    });
+    assert.deepEqual(Object.keys(hooks), ['context', 'compaction']);
+    const brief = { role: 'user' };
+    const said = { role: 'user', metadata: { source: 'automation' } };
+    const added = { role: 'user', metadata: { instruction: { paths: ['/p/sub/AGENTS.md'] } } };
+    const tools = Object.fromEntries(['edit', 'generate_image', 'glob', 'grep', 'opencode_session_create', 'read', 'shell', 'write'].map((name) => [name, {}]));
+    for (const name of ['context', 'compaction']) {
+      const request: RoundRequest = { messages: [brief, said, added], tools: { ...tools }, options: { maxTokens: 8192 } };
+      hooks[name](request);
+      assert.deepEqual(request.messages, [brief, said]);
+      assert.deepEqual(Object.keys(request.tools!), ['edit', 'glob', 'grep', 'read', 'shell', 'write']);
+      assert.deepEqual(request.options, { maxTokens: 8192, temperature: 1, topP: 0.95 });
+    }
+    // the summary after a request too large has no tools
+    const bare: RoundRequest = { messages: [added], options: {} };
+    hooks.compaction(bare);
+    assert.deepEqual(bare.messages, []);
+  });
+
   it('cuts the instructions opencode adds to a file it reads, and nothing of the file', async () => {
     const after = (await BriefOnly())['tool.execute.after'];
     const file = '<type>file</type>\n<content>\n1: a\n2: </content>\n3: <system-reminder>\n\n(End of file - total 3 lines)\n</content>';
@@ -463,11 +564,11 @@ describe('a round', () => {
 
   it("keeps the person's own opencode settings, and their agent when the args name one", () => {
     const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ share: 'disabled', agent: { mine: { mode: 'primary' } } }) };
-    const content = JSON.parse(leanOpencode(DEFAULTS, 'x', env)!.env.OPENCODE_CONFIG_CONTENT!);
+    const content = JSON.parse(leanOpencode(DEFAULTS, 'x', env, '1.17.18')!.env.OPENCODE_CONFIG_CONTENT!);
     assert.equal(content.share, 'disabled');
     assert.deepEqual(Object.keys(content.agent), ['mine', 'v2-local']);
     for (const args of [['run', '--agent', 'mine'], ['run', '--agent=mine']])
-      assert.equal(leanOpencode({ ...DEFAULTS, harness: { ...DEFAULTS.harness, args } }, 'x', env), null);
+      assert.equal(leanOpencode({ ...DEFAULTS, harness: { ...DEFAULTS.harness, args } }, 'x', env, '1.17.18'), null);
     assert.equal(leanOpencode({ ...DEFAULTS, harness: { ...DEFAULTS.harness, command: 'aider' } }, 'x', env), null);
   });
 
@@ -568,13 +669,37 @@ describe('check', () => {
     assert.ok(lines.some((line) => line.level === 'WARN' && /git checkout/.test(line.text)));
   });
 
-  it('installs opencode in the version the rounds were tried with, not the latest', async () => {
+  it('says which opencode it found, and warns of one the rounds were not tried with', async () => {
+    const config = await configWith('edit');
+    const harnessLine = async (version: string) => {
+      config.harness = { command: fakeOpencode(version), args: ['run'], models: null };
+      return (await check(config, project())).find((line) => line.text.startsWith('harness'))!;
+    };
+    for (const version of ['1.17.18', '2.6.6']) {
+      const line = await harnessLine(version);
+      assert.equal(line.level, 'OK');
+      assert.ok(line.text.endsWith(`opencode ${version}`));
+    }
+    assert.equal((await harnessLine('3.0.0')).level, 'WARN');
+    assert.equal(versionOf(path.join(temp, 'no-such-program')), null);
+  });
+
+  it('lists the models of opencode 2 without leaving its server in the background', async () => {
+    const config = await configWith('edit');
+    for (const [version, asked] of [['1.17.18', 'models'], ['2.6.6', 'models --standalone']]) {
+      config.harness = { command: fakeOpencode(version, asked), args: ['run'], models: ['models'] };
+      const lines = await check(config, project());
+      assert.ok(lines.some((line) => line.level === 'OK' && /sees llamacpp\/qwen4-q6$/.test(line.text)), version);
+    }
+  });
+
+  it('installs the latest opencode', async () => {
     const config = await configWith('edit');
     config.harness = DEFAULTS.harness;
     const PATH = process.env.PATH;
     process.env.PATH = '/usr/bin:/bin';
     try {
-      assert.match(nextStep(await check(config, temp)), /opencode\.ai\/install \| bash -s -- --version 1\.\d+\.\d+$/);
+      assert.match(nextStep(await check(config, temp)), /opencode\.ai\/install \| bash$/);
     } finally {
       process.env.PATH = PATH;
     }

@@ -43,7 +43,7 @@ The check says where the machine stands, and its last line, `next:`, is the one 
 
 | `next:` | What it does |
 | --- | --- |
-| the installer of opencode, with its version | installs the harness, in the version the rounds were tried with. opencode 2 has not been tried: its configuration and its permissions have other names |
+| the installer of opencode | installs the harness. Both opencode 1 and opencode 2 work: see [The version of opencode](#the-version-of-opencode) |
 | `brew install llama.cpp` | installs `llama-server` |
 | `setup --opencode` | writes `~/.config/v2/local.json`, the configuration of this machine, with the defaults; and adds the model to `~/.config/opencode/opencode.json` as the provider `llamacpp`, with its window, keeping everything else in the file. A file with comments is refused, not rewritten: the command prints what to add by hand |
 | `serve start` | starts the server. The first time it downloads the model, 53.1 GB |
@@ -59,25 +59,41 @@ The brief, and nothing else. Not your `CLAUDE.md` or `AGENTS.md`, not the projec
 
 - an agent of its own, `v2-local`, with a short prompt and six tools: read, write, edit, two to search, one to run commands;
 - your Claude files and the project's configuration of opencode turned off with two variables of its environment (`OPENCODE_DISABLE_CLAUDE_CODE`, `OPENCODE_DISABLE_PROJECT_CONFIG`);
-- a small plugin, `scripts/lib/opencode-brief-only.ts`, that cuts the `AGENTS.md` opencode adds to a file the model reads in the same folder, since no setting turns that off;
+- a small plugin that cuts the `AGENTS.md` opencode adds when the model reads a file in the same folder, since no setting turns that off: `scripts/lib/opencode-brief-only.ts` for opencode 1, `scripts/lib/opencode-2-round/` for opencode 2;
 - permissions that keep the model from opening `AGENTS.md`, `CLAUDE.md` and `.v2/`, where the plan and the rounds are.
 
 A round starts at about 3,500 tokens this way, instead of 12,500. If you give opencode an `--agent` of yours in `harness.args`, all of this is off and that agent is used as it is.
 
 ## The permissions
 
-Nobody is there to answer a headless run, so opencode refuses by itself whatever its permissions say to ask. What a round needs must be allowed, and in opencode's defaults it is:
+Nobody is there to answer a headless run, so opencode refuses by itself whatever its permissions say to ask. opencode 1 also ends the round there; opencode 2 tells the model and goes on. What a round needs must be allowed, and in opencode's defaults it is:
 
 | Permission | In a round |
 | --- | --- |
 | `read`, `edit` (which covers writing), `glob`, `grep`, `bash` | allowed, by opencode's defaults |
-| files outside the project (`external_directory`), `.env` files, the same call repeated over and over (`doom_loop`) | asked by opencode's defaults, so refused |
+| `.env` files | asked by opencode's defaults, so refused |
+| files outside the project (`external_directory`) | opencode 1 asks, so they are refused, those a command names included. opencode 2 allows them by default, so `v2-local` denies them to the tools that read, write and search, except in the two folders where opencode keeps long outputs and temporary files |
 | `git commit`, `push`, `reset`, `checkout`, `switch`, `restore`, `stash`, `clean` | denied by `v2-local`: the history and the changes waiting for review are Claude's |
-| subagents, to-do lists, the web, skills | denied by `v2-local`: they are Claude's part |
+| subagents, to-do lists, the web, skills, and on opencode 2 questions and `execute` | denied by `v2-local`: they are Claude's part, or of no use to a round |
 
 - If your own `opencode.json` sets `edit` or `bash` to `ask`, a round cannot write or run its check: allow them there.
 - Do not add `--auto` to `harness.args`: it approves everything that is asked, the files outside the project included.
-- This is not a sandbox. A command the model runs, such as the tests, can do what your user can. That is why a brief never carries a secret and every round is read before it is kept.
+- Nothing stops a model that repeats the same call, one step after the other: six identical reads went through on both versions. The time limit does.
+- This is not a sandbox. A command the model runs, such as the tests, can do what your user can; on opencode 2 a plain `cat` or `echo >` on a file outside the project goes through too. That is why a brief never carries a secret and every round is read before it is kept.
+
+## The version of opencode
+
+The script asks opencode for its version at each round, and gives it what that version needs. Compared on 2026-12-22 against a stand-in server that records the requests, with 1.17.18 and 2.6.6; no round with the model has been run on opencode 2 yet.
+
+| | opencode 1 | opencode 2 |
+| --- | --- | --- |
+| Where a round runs | in its own process | in a server of its own (`--standalone`), which ends with it. Without it, opencode 2 uses the server it keeps in the background, which does not know the agent of the round |
+| The tools and the brief | the same six tools, the brief alone | the same, through the plugin |
+| Compaction | at half the window, from `limit` | at the same point, from `compaction.buffer`: by itself opencode 2 keeps 16,000 tokens free and would compact at about 25,000 |
+| Sampling (`temperature`, `top_p`) | `top_p` is sent, `temperature` is not | both are sent, by the plugin |
+| A request larger than the window | an error in the summary | when it can, opencode 2 compacts and goes on, and only the smaller step after it shows |
+
+The check says the version it found, and warns of one after 2, which has not been tried.
 
 ## The limits of a round
 
@@ -162,4 +178,4 @@ To change it, add the level to `server.start.args` in `~/.config/v2/local.json`,
 "--reasoning-effort", "low"
 ```
 
-opencode can send it too: with `"options": { "reasoningEffort": "low" }` on the model in `opencode.json`, opencode 1.17.18 puts `reasoning_effort` in each request. But `setup --opencode` writes the model again, and that option is lost. Not measured yet: what each level changes in the quality and the time of a round.
+opencode can send it too: with `"options": { "reasoningEffort": "low" }` on the model in `opencode.json`, opencode 1.17.18 and 2.6.6 put `reasoning_effort` in each request. But `setup --opencode` writes the model again, and that option is lost. Not measured yet: what each level changes in the quality and the time of a round.

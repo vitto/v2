@@ -301,7 +301,8 @@ conversation's, so a new account or a new session finds them where they stopped.
 - Each round's `summary.txt` says what it used: `context: peak <n> of <window> tokens (<p>%)`,
   `compacted <n> times` when it compacted, and `overflowed` when the server refused a request
   larger than the window: opencode then compacts after the error and tells the model to stop and
-  ask when unsure, so the round can end on a question with nothing changed.
+  ask when unsure, so the round can end on a question with nothing changed. opencode 2 does not
+  report the one it recovers from: only the compaction shows.
 - The model thinks before it writes, and what it thinks counts in what it may write in a step.
   The server caps it; without the cap a round can think until the limit and be cut before it
   writes any code. Such a round is `failed`, `cut at the output limit`, and the check's `next:`
