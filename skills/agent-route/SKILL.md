@@ -86,14 +86,39 @@ One tier per piece of work, by what it asks for, not by how long it is:
   with no reproduction, or one that resisted a first attempt; security; a change across many
   parts; text published in the person's name.
 
-Between two tiers, take the higher one: doing the work again costs more than the difference.
+An issue that says what has to change, where, and how to tell it is done is **standard**, even
+when the code it touches is hard: what makes work heavy is what is still to be decided, not the
+difficulty of writing it.
+
+Between two tiers:
+
+- **light or standard**: the higher one.
+- **standard or heavy**: standard, when a check outside the model tells whether the work is right
+  (tests, a build, an example of input and output) and nothing is left to decide; otherwise heavy.
+  The stronger model costs about twice as much, so the lighter one pays as soon as it gets right
+  more than half of such work.
+- **A check that fails twice** on the same work sends it one tier up, with what was tried and the
+  error in the brief; a bug goes up after the first (above). The local model has rounds of its own
+  (step 7).
+
+What this rests on: three well-defined issues of one Rust project, one run each, on 2026-12-24.
+All passed the same hidden tests. Against `opus` alone, at list price, `sonnet` alone cost 51%
+less in about the same time; `opus` that briefed and reviewed a local model cost 16% less and took
+14 to 29 minutes an issue instead of 2. Few runs: new measures of the person's own work win over
+these.
+
+**Stay inside the request**, on every tier, and say so in every brief: only the files and the
+functions the work needs. An improvement noticed on the way is reported, not made.
 
 **Local**, below light and standard, only in a project where the person turned the local executor
 on (step 7), and nowhere else, however well the work would fit: work that ends in files and stands
 alone in a brief - code along a pattern the project has, its tests, its docs, mechanical changes
 across files. Not heavy work, and not work that leans on this conversation. Several phases of it, with Claude planning and reviewing each, are where local pays:
-the local model writes most of the tokens, Claude reads a diff instead of writing it. A handful of
-lines is not: the brief and the review cost more than writing them here. Heavy work the person
+the local model writes most of the tokens, Claude reads a diff instead of writing it. It is
+slow, and most of what Claude spends goes in reading the project for the brief, before the local
+model starts: so by itself this skill picks local only for work nobody waits for (a queue left for
+the night, the person away); while the person waits, standard work goes to its own tier, unless
+they ask for local. A handful of lines is not: the brief and the review cost more than writing them here. Heavy work the person
 sends local: say in one line that it is heavy, and do it only on their yes.
 
 A bug is Claude's to find, even one with a clear way to reproduce it: its cause is often spread
@@ -164,8 +189,11 @@ conversation. Never take it for the one step 2 chose: nothing sets it by choosin
 - **Heavier than the session, and no subagent possible** (the host has none, or the work leans on
   the whole conversation): say it in one line before starting, in the person's language: heavy
   work, a session on <model> at effort <level> would do it better. Lighter work on a stronger
-  session needs no line; when the whole session is light work, say once that the next one could
-  start on the lighter model.
+  session needs no line, but for the next point.
+- **A whole session of lighter work**: when what the person opened the session for is one piece of
+  light or standard work and the session is of a higher tier, the subagent gets the whole of it,
+  before the files are read here: read by both, they are paid twice. Say once, in one line, that
+  the next session for such work costs less opened on the lighter model from the start.
 
 Before the work, one line: `route: <tier> -> <model>, effort <level> (auto | fixed), <here |
 subagent | local>`; local names the local model and the rounds it may take:
